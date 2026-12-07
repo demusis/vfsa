@@ -1,0 +1,46 @@
+# Perfil embutido do VFSA. Formato descrito em indicios-edicao-isobmff.yaml.
+#
+# O DAV é um formato proprietário, sem especificação pública. A leitura do
+# VFSA segue a interpretação conhecida por engenharia reversa. Quando uma
+# verificação diverge em grande parte dos quadros, o VFSA a trata como
+# inaplicável àquela variante do formato, em vez de apontar cada quadro.
+
+nome: Integridade e continuidade (DAV Dahua)
+versao: "1.1"
+descricao: >
+  Verifica a sequência de quadros de gravações DAV: quadros completos,
+  numeração contínua e data/hora sempre crescente em cada canal.
+aplica_a: [DAV]
+
+regras:
+  - nome: Quadros truncados
+    descricao: Um quadro que declara mais bytes do que existem indica arquivo incompleto (exportação interrompida, cópia parcial, recuperação de dados).
+    sem_diagnostico: [DAV-QUADRO-TRUNCADO]
+
+  - nome: Dados fora dos quadros
+    descricao: Bytes entre quadros ou após o último podem ser restos de quadros removidos ou sobrescritos, ou conteúdo anexado.
+    sem_diagnostico: [DAV-DADOS-NAO-RECONHECIDOS]
+
+  - nome: Continuidade da numeração dos quadros de vídeo
+    descricao: Saltos na numeração indicam quadros ausentes, repetidos ou fora de ordem. Podem resultar de corte ou junção, mas também de perda de quadros pelo próprio gravador.
+    nivel: aviso
+    sem_diagnostico: [DAV-SEQUENCIA-DESCONTINUA]
+
+  - nome: Regressão de data e hora
+    descricao: Um quadro com data/hora anterior à do quadro precedente indica trechos de momentos diferentes reunidos no mesmo arquivo, ou ajuste do relógio do gravador durante a gravação.
+    nivel: aviso
+    sem_diagnostico: [DAV-DATA-REGRIDE]
+
+  - nome: Soma de verificação dos cabeçalhos
+    descricao: Cada cabeçalho de quadro traz a soma dos seus bytes. Divergência em quadros isolados indica alteração ou corrupção do cabeçalho.
+    nivel: aviso
+    sem_diagnostico: [DAV-CHECKSUM-INVALIDO]
+
+  - nome: Coerência entre rodapé e cabeçalho dos quadros
+    nivel: aviso
+    sem_diagnostico: [DAV-RODAPE-INVALIDO]
+
+  - nome: Intervalos sem quadros
+    descricao: Intervalos de mais de 3 segundos sem quadros em um canal. São normais em gravação por detecção de movimento ou por agenda.
+    nivel: info
+    sem_diagnostico: [DAV-LACUNA-TEMPORAL]

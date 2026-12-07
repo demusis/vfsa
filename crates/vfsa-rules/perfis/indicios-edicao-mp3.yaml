@@ -1,0 +1,55 @@
+# Perfil embutido do VFSA. Formato descrito em indicios-edicao-isobmff.yaml.
+# Regra não satisfeita é um INDÍCIO a ser examinado, não uma conclusão.
+
+nome: Indícios de edição ou reprocessamento (MP3)
+versao: "1.0"
+descricao: >
+  Nomes de editores e conversores nas etiquetas e no cabeçalho do codificador.
+aplica_a: [MP3]
+
+regras:
+  - nome: Editor ou conversor conhecido na etiqueta de software (TSSE)
+    descricao: O quadro TSSE da etiqueta ID3v2 registra o programa e as opções usados na codificação.
+    nivel: aviso
+    se_passa: A etiqueta de software não traz nome de editor ou conversor conhecido.
+    se_falha: A etiqueta de software (TSSE) traz o nome de um editor ou conversor conhecido.
+    criterio: O texto não deve conter palavra iniciada pelo nome de nenhum dos 56 editores e conversores da lista deste perfil.
+    campo: "ID3v2/TSSE@value"
+    operador: nao_regex
+    valor: &editores "(?i)\\b(?:lavf|lavc|ffmpeg|libav|audacity|adobe|audition|premiere|sound ?forge|wavelab|reaper|pro ?tools|goldwave|ocenaudio|wavepad|cool edit|virtualdub|avidemux|vegas|davinci|handbrake|vlc|bandicut|bandicam|nero|sox|foobar|dbpoweramp|fl studio|cubase|logic pro|garageband|ableton|studio one|izotope|acoustica|wavosaur|mp3directcut|mp3tag|format ?factory|freemake|switch sound|premiere|final cut|filmora|capcut|shotcut|openshot|kdenlive|movavi|camtasia|losslesscut|powerdirector|pinnacle|corel|videopad)"
+
+  - nome: Editor ou conversor conhecido na etiqueta "codificado por" (TENC)
+    nivel: aviso
+    se_passa: A etiqueta TENC não cita editor ou conversor conhecido.
+    se_falha: A etiqueta "codificado por" (TENC) cita um editor ou conversor conhecido.
+    criterio: O texto não deve conter palavra iniciada pelo nome de nenhum dos 56 editores e conversores da lista deste perfil.
+    campo: "ID3v2/TENC@value"
+    operador: nao_regex
+    valor: *editores
+
+  - nome: Programa que se declara autor do arquivo
+    descricao: Mostra o conteúdo da etiqueta de software, seja qual for o programa, porque nenhuma lista de nomes é completa. Gravadores de voz raramente gravam etiquetas ID3.
+    nivel: info
+    se_passa: O arquivo não declara programa de codificação nas etiquetas.
+    se_falha: O arquivo declara o programa abaixo; avalie se é compatível com a origem alegada.
+    criterio: Campo informativo; é sempre mostrado quando existe.
+    campo: "ID3v2/TSSE@value"
+    operador: nao_existe
+
+  - nome: Codificador declarado no cabeçalho Xing/Info
+    descricao: Bibliotecas como LAME e Lavc gravam o próprio nome no primeiro quadro. Gravadores dedicados geralmente não gravam esse cabeçalho.
+    nivel: info
+    se_passa: O arquivo não traz cabeçalho de codificador no primeiro quadro.
+    se_falha: O primeiro quadro declara o codificador abaixo.
+    criterio: Campo informativo; é sempre mostrado quando existe.
+    campo: "frame/*@encoder"
+    operador: nao_existe
+
+  - nome: Editor ou conversor conhecido no aplicativo informado pelo MediaInfo
+    nivel: aviso
+    se_passa: O aplicativo de escrita informado pelo MediaInfo não é editor ou conversor conhecido.
+    se_falha: O MediaInfo informa como aplicativo de escrita um editor ou conversor conhecido.
+    criterio: O texto não deve conter palavra iniciada pelo nome de nenhum dos 56 editores e conversores da lista deste perfil.
+    mediainfo: "General.Encoded_Application"
+    operador: nao_regex
+    valor: *editores

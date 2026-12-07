@@ -1,0 +1,88 @@
+# Perfil embutido do VFSA. Formato descrito em indicios-edicao-isobmff.yaml.
+# Regra não satisfeita é um INDÍCIO a ser examinado, não uma conclusão.
+
+nome: Indícios de edição ou reprocessamento (JPEG)
+versao: "1.0"
+descricao: >
+  Traços que costumam aparecer quando uma fotografia foi aberta e regravada
+  por um programa, ou enviada por aplicativo que a recomprime.
+aplica_a: [JPEG]
+
+regras:
+  - nome: Editor de imagem conhecido no campo Software do Exif
+    descricao: O campo Software registra o programa que gravou o arquivo. Câmeras e celulares gravam ali o próprio firmware ou versão do sistema.
+    nivel: aviso
+    se_passa: O campo Software não traz nome de editor de imagem conhecido.
+    se_falha: O campo Software do Exif traz o nome de um editor ou conversor de imagem conhecido.
+    criterio: O texto não deve conter palavra iniciada pelo nome de nenhum dos 45 editores e conversores de imagem da lista deste perfil.
+    campo: "APP1/IFD0@Software"
+    operador: nao_regex
+    valor: &editores "(?i)\\b(?:adobe|photoshop|lightroom|camera raw|gimp|paint\\.net|paintshop|corel|affinity|pixelmator|snapseed|picsart|facetune|canva|photopea|krita|darktable|rawtherapee|capture one|luminar|acdsee|irfanview|xnview|fotor|pixlr|polarr|vsco|lightx|remini|faceapp|meitu|beautyplus|photoscape|photodirector|imagemagick|graphicsmagick|pillow|libvips|exiftool|ffmpeg|lavc|lavf|microsoft windows photo|windows photo editor|paint)"
+
+  - nome: Programa que se declara autor do arquivo
+    descricao: Mostra o conteúdo do campo Software, seja qual for, porque nenhuma lista de nomes é completa. Avalie se é o firmware do aparelho alegado ou um programa de edição.
+    nivel: info
+    se_passa: O arquivo não declara programa no campo Software.
+    se_falha: O arquivo declara o programa abaixo no campo Software.
+    criterio: Campo informativo; é sempre mostrado quando existe.
+    campo: "APP1/IFD0@Software"
+    operador: nao_existe
+
+  - nome: Editor de imagem conhecido nos metadados XMP
+    descricao: O campo CreatorTool do XMP registra o programa que criou ou alterou os metadados.
+    nivel: aviso
+    se_passa: Os metadados XMP não citam editor de imagem conhecido.
+    se_falha: Os metadados XMP (CreatorTool) citam um editor ou conversor de imagem conhecido.
+    criterio: O texto não deve conter palavra iniciada pelo nome de nenhum dos 45 editores e conversores de imagem da lista deste perfil.
+    campo: "APP1@CreatorTool"
+    operador: nao_regex
+    valor: *editores
+
+  - nome: Segmento do Photoshop (APP13)
+    descricao: O segmento APP13 "Photoshop 3.0" guarda recursos de imagem e metadados IPTC. É gravado por programas da Adobe e por alguns outros editores e sistemas de agência; câmeras não o gravam.
+    nivel: aviso
+    se_passa: A imagem não tem segmento APP13.
+    se_falha: A imagem tem um segmento APP13, gravado por programas de edição ou de catalogação.
+    no: APP13
+    operador: nao_existe
+
+  - nome: Segmento Adobe (APP14)
+    descricao: O segmento APP14 "Adobe" é gravado por codificadores JPEG da Adobe e de algumas bibliotecas.
+    nivel: info
+    se_passa: A imagem não tem segmento APP14.
+    se_falha: A imagem tem um segmento APP14 (Adobe).
+    no: APP14
+    operador: nao_existe
+
+  - nome: Metadados Exif presentes
+    descricao: Câmeras e celulares gravam metadados Exif. A ausência é típica de imagens recomprimidas por aplicativos de mensagens e redes sociais, capturas de tela e imagens geradas por software.
+    nivel: info
+    se_passa: A imagem tem metadados Exif.
+    se_falha: A imagem não tem metadados Exif.
+    no: APP1/IFD0
+    operador: existe
+
+  - nome: Fabricante e modelo do aparelho no Exif
+    descricao: Presentes em praticamente toda fotografia direta de câmera ou celular.
+    nivel: info
+    se_passa: O Exif informa o fabricante do aparelho.
+    se_falha: O Exif não informa o fabricante do aparelho (campo Make ausente).
+    campo: "APP1/IFD0@Make"
+    operador: existe
+
+  - nome: Data de modificação igual à data da captura
+    descricao: DateTime é atualizado por muitos programas ao regravar a imagem; DateTimeOriginal guarda o momento da captura.
+    nivel: info
+    se_passa: A data de modificação é igual à data original da captura.
+    se_falha: A data de modificação (DateTime) difere da data original da captura (DateTimeOriginal).
+    criterio: APP1/IFD0@DateTime deve ser igual a APP1/ExifIFD@DateTimeOriginal.
+    campo: "APP1/IFD0@DateTime"
+    operador: igual
+    valor_de: "APP1/ExifIFD@DateTimeOriginal"
+
+  - nome: Dados após o fim da imagem
+    descricao: Depois do marcador de fim pode haver uma segunda imagem (miniatura, formato multi-imagem), um vídeo (foto com movimento) ou conteúdo anexado. Convém identificar o que é.
+    nivel: aviso
+    se_passa: O arquivo termina junto com a imagem.
+    se_falha: Há dados depois do fim da imagem.
+    sem_diagnostico: [JPEG-DADOS-APOS-EOI]

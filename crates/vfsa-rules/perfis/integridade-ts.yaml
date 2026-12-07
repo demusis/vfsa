@@ -1,0 +1,65 @@
+# Perfil embutido do VFSA. Formato descrito em indicios-edicao-isobmff.yaml.
+
+nome: Integridade e continuidade (MPEG-TS)
+versao: "1.0"
+descricao: >
+  Verifica o alinhamento dos pacotes, a continuidade de cada fluxo e a
+  progressão do relógio e dos tempos de apresentação. Descontinuidades sem o
+  aviso previsto pela norma são o traço típico de cortes e junções.
+aplica_a: [MPEG-TS]
+
+regras:
+  - nome: Perda de sincronismo e pacote final incompleto
+    descricao: Bytes fora do alinhamento de pacotes indicam trecho removido ou inserido em posição arbitrária, ou corrupção.
+    sem_diagnostico: [TS-SINCRONISMO-PERDIDO, TS-PACOTE-TRUNCADO]
+
+  - nome: CRC das tabelas de programa
+    descricao: PAT, PMT e SDT trazem CRC do próprio conteúdo. CRC inválido indica tabela alterada ou corrompida.
+    sem_diagnostico: [TS-CRC-TABELA-INVALIDO]
+
+  - nome: Contador de continuidade dos fluxos
+    descricao: "Cada fluxo numera seus pacotes de 0 a 15, em ciclo. Um salto sem aviso de descontinuidade indica pacotes ausentes: perda na captura ou na transmissão, ou corte."
+    nivel: aviso
+    se_passa: O contador de continuidade de todos os fluxos avança sem saltos.
+    sem_diagnostico: [TS-CONTINUIDADE]
+
+  - nome: Progressão do relógio do programa (PCR)
+    descricao: O relógio deve avançar continuamente. Retrocesso ou salto de mais de um segundo sem aviso de descontinuidade indica junção de trechos gravados em momentos diferentes.
+    nivel: aviso
+    se_passa: O relógio do programa avança continuamente.
+    sem_diagnostico: [TS-PCR-DESCONTINUO]
+
+  - nome: Regressão dos tempos de decodificação
+    descricao: Dentro de um fluxo, o tempo de decodificação de cada unidade deve ser maior que o da anterior.
+    nivel: aviso
+    se_passa: Os tempos de decodificação crescem em todos os fluxos.
+    sem_diagnostico: [TS-TEMPO-REGRIDE]
+
+  - nome: Saltos nos tempos de decodificação
+    descricao: Salto de mais de 10 segundos entre unidades consecutivas de um fluxo, sem aviso de descontinuidade.
+    nivel: aviso
+    se_passa: Não há saltos de tempo dentro dos fluxos.
+    sem_diagnostico: [TS-SALTO-TEMPORAL]
+
+  - nome: Pacotes marcados com erro de transporte
+    nivel: aviso
+    sem_diagnostico: [TS-ERRO-DE-TRANSPORTE]
+
+  - nome: Mudança das tabelas de programa ao longo do arquivo
+    descricao: As tabelas descrevem os fluxos do programa e normalmente não mudam dentro de uma gravação. Mudança indica outra configuração a partir daquele ponto, como na junção de gravações de origens diferentes.
+    nivel: info
+    se_passa: As tabelas de programa são as mesmas do início ao fim.
+    sem_diagnostico: [TS-TABELA-MUDOU]
+
+  - nome: Presença da tabela de programas (PAT)
+    no: "bloco/PAT"
+    operador: existe
+
+  - nome: Provedor de serviço declarado
+    descricao: A tabela SDT pode trazer o nome do provedor e do serviço. Gravações de TV trazem os da emissora; o FFmpeg grava "FFmpeg" e "Service01".
+    nivel: info
+    se_passa: O arquivo não declara provedor de serviço.
+    se_falha: O arquivo declara o provedor de serviço abaixo.
+    criterio: Campo informativo; é sempre mostrado quando existe.
+    campo: "bloco/SDT@service_provider"
+    operador: nao_existe

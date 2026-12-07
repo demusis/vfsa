@@ -1,0 +1,72 @@
+# Perfil embutido do VFSA. Formato descrito em indicios-edicao-isobmff.yaml.
+# Regra não satisfeita é um INDÍCIO a ser examinado, não uma conclusão.
+
+nome: Indícios de edição ou reprocessamento (MKV/WebM)
+versao: "1.2"
+descricao: >
+  Nomes de editores, conversores e remuxadores nos campos que identificam
+  quem escreveu o arquivo.
+aplica_a: [Matroska]
+
+regras:
+  - nome: Editor, conversor ou remuxador conhecido no aplicativo de escrita
+    descricao: WritingApp identifica o programa que gravou o arquivo.
+    nivel: aviso
+    se_passa: O aplicativo de escrita não é editor, conversor ou remuxador conhecido.
+    se_falha: O aplicativo de escrita (WritingApp) é um editor, conversor ou remuxador conhecido.
+    criterio: O texto não deve começar nem conter palavra iniciada pelo nome de nenhum dos 71 editores, cortadores e conversores da lista deste perfil.
+    campo: "Segment/Info/WritingApp@value"
+    operador: nao_regex
+    valor: &editores "(?i)\\b(?:lavf|lavc|ffmpeg|libav|handbrake|adobe|premiere|after effects|media encoder|final cut|imovie|compressor|davinci|resolve|capcut|filmora|wondershare|vegas|avidemux|kinemaster|inshot|shotcut|openshot|kdenlive|lightworks|movavi|camtasia|bandicut|bandicam|virtualdub|avisynth|losslesscut|mp4box|gpac|bento4|l-smash|mkvmerge|mkvtoolnix|makemkv|vlc|powerdirector|cyberlink|pinnacle|corel|videostudio|clipchamp|movie maker|videopad|freemake|format ?factory|any video converter|xmedia|mediacoder|staxrip|megui|tmpgenc|vidcoder|shutter encoder|xilisoft|avs video|video ?proc|hitfilm|edius|avid|vsdc|splice|youcut|vivavideo|powerdirector|quik|video ?editor)"
+
+  - nome: Biblioteca de conversor ou remuxador na multiplexação
+    descricao: MuxingApp identifica a biblioteca que montou o container.
+    nivel: aviso
+    se_passa: A biblioteca de multiplexação não é de conversor ou remuxador conhecido.
+    se_falha: A biblioteca de multiplexação (MuxingApp) é de um conversor ou remuxador conhecido.
+    criterio: O texto não deve conter Lavf, FFmpeg, libav, libebml, libmatroska, mkvmerge, HandBrake ou MakeMKV.
+    campo: "Segment/Info/MuxingApp@value"
+    operador: nao_regex
+    valor: "(?i)\\b(?:lavf|ffmpeg|libav|libebml|libmatroska|mkvmerge|handbrake|makemkv)"
+
+  - nome: Programa que se declara autor do arquivo
+    descricao: Mostra o aplicativo de escrita, seja qual for, porque nenhuma lista de nomes é completa.
+    nivel: info
+    se_passa: O arquivo não declara aplicativo de escrita.
+    se_falha: O arquivo declara o aplicativo abaixo; avalie se é compatível com a origem alegada.
+    criterio: Campo informativo; é sempre mostrado quando existe.
+    campo: "Segment/Info/WritingApp@value"
+    operador: nao_existe
+
+  - nome: Editor ou conversor conhecido no aplicativo informado pelo MediaInfo
+    nivel: aviso
+    se_passa: O aplicativo de escrita informado pelo MediaInfo não é editor ou conversor conhecido.
+    se_falha: O MediaInfo informa como aplicativo de escrita um editor, conversor ou remuxador conhecido.
+    criterio: O texto não deve começar nem conter palavra iniciada pelo nome de nenhum dos 71 editores, cortadores e conversores da lista deste perfil.
+    mediainfo: "General.Encoded_Application"
+    operador: nao_regex
+    valor: *editores
+
+  - nome: Data de gravação
+    descricao: Arquivos gerados por FFmpeg normalmente não trazem DateUTC.
+    nivel: info
+    se_passa: O arquivo registra a data de gravação.
+    se_falha: O arquivo não registra data de gravação (DateUTC ausente).
+    no: Segment/Info/DateUTC
+    operador: existe
+
+  - nome: Capítulos
+    descricao: Capítulos são normalmente acrescentados por programas de autoração.
+    nivel: info
+    se_passa: O arquivo não tem capítulos.
+    se_falha: O arquivo tem capítulos.
+    no: Segment/Chapters
+    operador: nao_existe
+
+  - nome: Anexos
+    descricao: Anexos (fontes, imagens, outros arquivos) são acrescentados por programas de autoração e podem carregar conteúdo alheio à gravação.
+    nivel: info
+    se_passa: O arquivo não tem anexos.
+    se_falha: O arquivo tem anexos.
+    no: Segment/Attachments
+    operador: nao_existe

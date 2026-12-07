@@ -1,0 +1,27 @@
+# Perfil embutido do VFSA. Formato descrito em indicios-edicao-isobmff.yaml.
+
+nome: Integridade estrutural (Ogg)
+versao: "1.1"
+descricao: Verifica as páginas do container Ogg (Vorbis, Opus e outros).
+aplica_a: [Ogg]
+
+regras:
+  - nome: CRC das páginas
+    descricao: Cada página Ogg traz um CRC do próprio conteúdo. CRC inválido indica que a página foi alterada depois de gravada, ou corrupção.
+    sem_diagnostico: [OGG-CRC-INVALIDO]
+
+  - nome: Páginas truncadas
+    sem_diagnostico: [OGG-PAGINA-TRUNCADA]
+
+  - nome: Dados fora das páginas
+    descricao: Bytes entre páginas ou após a última não pertencem ao fluxo; podem ser conteúdo anexado ou sobras de outra gravação.
+    sem_diagnostico: [OGG-DADOS-NAO-RECONHECIDOS]
+
+  - nome: Continuidade da numeração das páginas
+    descricao: Saltos na numeração indicam páginas removidas, repetidas ou fora de ordem.
+    nivel: aviso
+    sem_diagnostico: [OGG-SEQUENCIA-DESCONTINUA]
+
+  - nome: Presença do pacote de identificação do codec
+    no: "OggS/identification"
+    operador: existe

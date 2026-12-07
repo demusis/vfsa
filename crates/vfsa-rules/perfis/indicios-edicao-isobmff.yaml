@@ -1,0 +1,176 @@
+# Perfil embutido do VFSA.
+#
+# Cada regra descreve o que se espera de um arquivo gravado diretamente por um
+# equipamento. Regra não satisfeita é um INDÍCIO a ser examinado, não uma
+# conclusão: vários aparelhos e aplicativos legítimos produzem os mesmos traços.
+#
+# Formato de uma regra:
+#   nome (o que a regra examina), descricao, nivel (erro | aviso | info; padrão
+#   erro), e opcionalmente as frases mostradas ao perito:
+#     se_passa: resultado quando a regra é satisfeita
+#     se_falha: resultado quando não é
+#     criterio: o critério em palavras
+#   e um teste:
+#     campo: "caminho@campo"      valor de um campo de um nó da estrutura
+#     no: "caminho"               um nó (só com operador existe / nao_existe)
+#     mediainfo: "Trilha[n].Campo" valor informado pela MediaInfoLib
+#       + operador: existe, nao_existe, igual, diferente, menor, menor_igual,
+#                   maior, maior_igual, comeca_com, nao_comeca_com, contem,
+#                   nao_contem, regex, nao_regex, em, nao_em
+#       + valor: ...  ou  valor_de: "outro alvo"
+#       + quantificador: todos (padrão) | algum
+#     ordem: [primeiro, segundo]  o primeiro nó deve vir antes do segundo
+#     sem_diagnostico: [CÓDIGOS]  o parser não emitiu estes diagnósticos
+#   Caminhos: "trak" casa com todas as trilhas, "trak[2]" só com a segunda,
+#   "*" com qualquer nome e "**" com qualquer número de níveis.
+#   Grupos: nome, grupo (e | ou) e itens.
+
+nome: Indícios de edição ou reprocessamento (MP4/MOV/3GP)
+versao: "1.3"
+descricao: >
+  Traços de container que costumam aparecer quando um arquivo foi regravado
+  por software (edição, corte, conversão, remuxagem).
+aplica_a: [ISO-BMFF]
+
+regras:
+  - nome: Editor ou conversor conhecido nos metadados de usuário
+    descricao: Examina os textos de moov/udta (©too, ©swr, ©enc e metadados iTunes), onde os programas registram o próprio nome.
+    nivel: aviso
+    se_passa: Nenhum nome de editor ou conversor conhecido nesses textos.
+    se_falha: O arquivo traz, nos metadados, o nome de um editor, cortador ou conversor conhecido.
+    criterio: O texto não deve começar nem conter palavra iniciada pelo nome de nenhum dos 71 editores, cortadores e conversores da lista deste perfil.
+    campo: "moov/udta/**@value"
+    operador: nao_regex
+    valor: &editores "(?i)\\b(?:lavf|lavc|ffmpeg|libav|handbrake|adobe|premiere|after effects|media encoder|final cut|imovie|compressor|davinci|resolve|capcut|filmora|wondershare|vegas|avidemux|kinemaster|inshot|shotcut|openshot|kdenlive|lightworks|movavi|camtasia|bandicut|bandicam|virtualdub|avisynth|losslesscut|mp4box|gpac|bento4|l-smash|mkvmerge|mkvtoolnix|makemkv|vlc|powerdirector|cyberlink|pinnacle|corel|videostudio|clipchamp|movie maker|videopad|freemake|format ?factory|any video converter|xmedia|mediacoder|staxrip|megui|tmpgenc|vidcoder|shutter encoder|xilisoft|avs video|video ?proc|hitfilm|edius|avid|vsdc|splice|youcut|vivavideo|powerdirector|quik|video ?editor)"
+
+  - nome: Programa que se declara autor do arquivo
+    descricao: >
+      Mostra o que estiver escrito nos metadados de usuário, seja qual for o
+      programa, porque nenhuma lista de nomes é completa. Câmeras e celulares
+      raramente preenchem esses campos; editores e conversores quase sempre.
+    nivel: info
+    se_passa: O arquivo não declara nenhum programa nos metadados de usuário.
+    se_falha: O arquivo declara os textos abaixo nos metadados de usuário; avalie se indicam um programa de edição.
+    criterio: Não deve haver texto em moov/udta.
+    campo: "moov/udta/**@value"
+    operador: nao_existe
+
+  - nome: Editor ou conversor conhecido no nome do compressor de vídeo
+    descricao: O campo compressorname da descrição de amostra de vídeo costuma ser vazio ou trazer o codificador do aparelho.
+    nivel: aviso
+    se_passa: O nome do compressor não corresponde a editor ou conversor conhecido.
+    se_falha: O nome do compressor de vídeo é o de um codificador usado por editores e conversores.
+    criterio: O nome não deve conter palavra iniciada por Lavc, FFmpeg, libav, x264, x265, HandBrake, Adobe, Premiere, Final Cut, DaVinci, CapCut, Bandicut ou Bandicam.
+    campo: "moov/trak/mdia/minf/stbl/stsd/*@compressorname"
+    operador: nao_regex
+    valor: "(?i)\\b(?:lavc|ffmpeg|libav|x264|x265|handbrake|adobe|premiere|final cut|davinci|capcut|bandicut|bandicam)"
+
+  - nome: Nomes de manipulador típicos de bibliotecas de software
+    descricao: Os nomes VideoHandler e SoundHandler são os padrões do FFmpeg; GPAC e Bento4 identificam outras bibliotecas de remuxagem.
+    nivel: aviso
+    se_passa: Os nomes de manipulador das trilhas não são os padrões dessas bibliotecas.
+    se_falha: Ao menos uma trilha tem o nome de manipulador padrão de uma biblioteca de conversão ou remuxagem.
+    criterio: O nome não deve ser VideoHandler, SoundHandler ou DataHandler, nem conter GPAC, Bento4, L-SMASH ou MP4Box.
+    campo: "moov/trak/mdia/hdlr@name"
+    operador: nao_regex
+    valor: "(?i)^(VideoHandler|SoundHandler|DataHandler)$|gpac|bento4|l-smash|mp4box"
+
+  - nome: Editor ou conversor conhecido no aplicativo informado pelo MediaInfo
+    nivel: aviso
+    se_passa: O aplicativo de escrita informado pelo MediaInfo não é editor ou conversor conhecido.
+    se_falha: O MediaInfo informa como aplicativo de escrita um editor, cortador ou conversor conhecido.
+    criterio: O texto não deve começar nem conter palavra iniciada pelo nome de nenhum dos 71 editores, cortadores e conversores da lista deste perfil.
+    mediainfo: "General.Encoded_Application"
+    operador: nao_regex
+    valor: *editores
+
+  - nome: Posição do índice (moov) em relação aos dados (mdat)
+    descricao: >
+      Gravadores normalmente escrevem mdat e só depois moov. O moov no início
+      ("fast start") é típico de arquivos reprocessados para transmissão, mas
+      alguns aparelhos e aplicativos também gravam assim.
+    nivel: info
+    se_passa: Os dados de mídia vêm antes do índice, como na maioria das gravações diretas.
+    se_falha: O índice (moov) vem antes dos dados de mídia (mdat), disposição conhecida como "fast start".
+    criterio: mdat deve aparecer antes de moov.
+    ordem: [mdat, moov]
+
+  - nome: Data de criação do filme
+    descricao: Arquivos gerados por FFmpeg e similares costumam trazer a data zerada.
+    nivel: info
+    se_passa: A data de criação está preenchida.
+    se_falha: A data de criação do filme está zerada.
+    criterio: moov/mvhd@creation_time deve ser diferente de zero.
+    campo: "moov/mvhd@creation_time"
+    operador: diferente
+    valor: 0
+
+  - nome: Data de modificação do filme
+    nivel: info
+    se_passa: A data de modificação é igual à de criação.
+    se_falha: A data de modificação do filme difere da data de criação.
+    criterio: moov/mvhd@modification_time deve ser igual a moov/mvhd@creation_time.
+    campo: "moov/mvhd@modification_time"
+    operador: igual
+    valor_de: "moov/mvhd@creation_time"
+
+  - nome: Datas de criação das trilhas
+    nivel: info
+    se_passa: Todas as trilhas têm a mesma data de criação do filme.
+    se_falha: Ao menos uma trilha tem data de criação diferente da do filme.
+    criterio: A data de criação de cada trilha (tkhd) deve ser igual à do filme (mvhd).
+    campo: "moov/trak/tkhd@creation_time"
+    operador: igual
+    valor_de: "moov/mvhd@creation_time"
+
+  - nome: Datas de criação das mídias
+    nivel: info
+    se_passa: Todas as mídias têm a mesma data de criação do filme.
+    se_falha: Ao menos uma mídia tem data de criação diferente da do filme.
+    criterio: A data de criação de cada mídia (mdhd) deve ser igual à do filme (mvhd).
+    campo: "moov/trak/mdia/mdhd@creation_time"
+    operador: igual
+    valor_de: "moov/mvhd@creation_time"
+
+  - nome: Listas de edição com mais de um segmento
+    descricao: Listas de edição com vários segmentos indicam cortes ou reordenação aplicados sem recodificar.
+    nivel: aviso
+    se_passa: Nenhuma trilha tem lista de edição com mais de um segmento.
+    se_falha: Ao menos uma trilha tem lista de edição com mais de um segmento.
+    criterio: O número de segmentos (elst@entry_count) deve ser no máximo 1.
+    campo: "moov/trak/edts/elst@entry_count"
+    operador: menor_igual
+    valor: 1
+
+  - nome: Codificador de software identificado no fluxo de vídeo
+    descricao: Codificadores de software como x264 e x265 gravam o próprio nome e as opções de codificação em uma mensagem SEI no início do vídeo. Os codificadores de hardware de câmeras e celulares normalmente não gravam esse texto.
+    nivel: aviso
+    se_passa: O fluxo de vídeo não traz texto de codificador de software conhecido.
+    se_falha: O fluxo de vídeo traz a identificação de um codificador de software.
+    criterio: O texto do SEI não deve conter x264, x265, Lavc, FFmpeg, libav, HandBrake nem nomes de editores conhecidos.
+    campo: "mdat/quadro/SEI@user_data"
+    operador: nao_regex
+    valor: "(?i)x264|x265|lavc|ffmpeg|libav|handbrake|adobe|premiere|bandicut|bandicam|davinci|capcut"
+
+  - nome: Texto deixado pelo codificador no fluxo de vídeo
+    descricao: Mostra o texto das mensagens SEI de dados de usuário, seja qual for, porque nenhuma lista de nomes é completa.
+    nivel: info
+    se_passa: O fluxo de vídeo não traz texto de dados de usuário.
+    se_falha: O fluxo de vídeo traz o texto abaixo.
+    criterio: Campo informativo; é sempre mostrado quando existe.
+    campo: "mdat/quadro/SEI@user_data"
+    operador: nao_existe
+
+  - nome: Dados de mídia sem referência no índice
+    descricao: Trechos do mdat que nenhuma amostra do índice referencia. Surgem quando um programa corta ou remove trilhas reescrevendo só o índice, e os dados antigos ficam no arquivo; alguns gravadores também deixam áreas reservadas.
+    nivel: aviso
+    se_passa: Todos os dados de mídia são referenciados pelo índice (ou a sobra é desprezível).
+    se_falha: Parte relevante dos dados de mídia não é referenciada pelo índice.
+    sem_diagnostico: [ISO-MDAT-NAO-REFERENCIADO]
+
+  - nome: Dados após a última caixa
+    descricao: Bytes depois do fim da estrutura podem ser sobras de uma versão anterior do arquivo ou conteúdo anexado.
+    nivel: aviso
+    se_passa: O arquivo termina junto com a última caixa.
+    se_falha: Há bytes depois da última caixa que não pertencem à estrutura.
+    sem_diagnostico: [ISO-DADOS-NAO-RECONHECIDOS]

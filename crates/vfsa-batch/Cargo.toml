@@ -1,0 +1,16 @@
+[package]
+name = "vfsa-batch"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vfsa-core = { path = "../vfsa-core" }
+vfsa-rules = { path = "../vfsa-rules" }
+vfsa-mediainfo = { path = "../vfsa-mediainfo" }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+md-5 = "0.10"
+rayon = "1"
+rusqlite = { version = "0.43", features = ["bundled"] }

@@ -1,0 +1,40 @@
+# Perfil embutido do VFSA. Formato descrito em indicios-edicao-isobmff.yaml.
+
+nome: Integridade estrutural (WAV/AVI)
+versao: "1.1"
+descricao: Verifica se o container RIFF está completo e bem formado.
+aplica_a: [RIFF]
+
+regras:
+  - nome: Chunks truncados
+    descricao: Um chunk que declara mais bytes do que existem indica arquivo incompleto (gravação interrompida, cópia parcial, recuperação de dados).
+    sem_diagnostico: [RIFF-CHUNK-TRUNCADO, RIFF-PROFUNDIDADE]
+
+  - nome: Campos de chunks incompletos
+    nivel: aviso
+    sem_diagnostico: [RIFF-CAMPOS-TRUNCADOS]
+
+  - nome: Dados após o último chunk
+    descricao: Bytes depois do fim da estrutura podem ser sobras de uma versão anterior do arquivo ou conteúdo anexado.
+    nivel: aviso
+    sem_diagnostico: [RIFF-DADOS-NAO-RECONHECIDOS]
+
+  - nome: Presença do cabeçalho de formato
+    grupo: ou
+    itens:
+      - nome: Chunk fmt (WAV)
+        no: "*/fmt "
+        operador: existe
+      - nome: Cabeçalho avih (AVI)
+        no: "*/LIST:hdrl/avih"
+        operador: existe
+
+  - nome: Presença de dados de mídia
+    grupo: ou
+    itens:
+      - nome: Chunk data (WAV)
+        no: "*/data"
+        operador: existe
+      - nome: Lista movi (AVI)
+        no: "*/LIST:movi"
+        operador: existe

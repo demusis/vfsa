@@ -1,0 +1,72 @@
+# Perfil embutido do VFSA. Formato descrito em indicios-edicao-isobmff.yaml.
+# Regra não satisfeita é um INDÍCIO a ser examinado, não uma conclusão.
+
+nome: Indícios de edição ou reprocessamento (WAV/AVI)
+versao: "1.2"
+descricao: >
+  Traços de container que costumam aparecer quando um arquivo foi regravado
+  por software de edição ou conversão.
+aplica_a: [RIFF]
+
+regras:
+  - nome: Editor ou conversor conhecido no campo de software (ISFT)
+    descricao: O chunk ISFT da lista INFO registra o programa que gravou o arquivo.
+    nivel: aviso
+    se_passa: O campo de software não traz nome de editor ou conversor conhecido.
+    se_falha: O campo de software (ISFT) traz o nome de um editor ou conversor conhecido.
+    criterio: O texto não deve conter palavra iniciada pelo nome de nenhum dos 56 editores e conversores da lista deste perfil.
+    campo: "**/LIST:INFO/ISFT@value"
+    operador: nao_regex
+    valor: &editores "(?i)\\b(?:lavf|lavc|ffmpeg|libav|audacity|adobe|audition|premiere|sound ?forge|wavelab|reaper|pro ?tools|goldwave|ocenaudio|wavepad|cool edit|virtualdub|avidemux|vegas|davinci|handbrake|vlc|bandicut|bandicam|nero|sox|foobar|dbpoweramp|fl studio|cubase|logic pro|garageband|ableton|studio one|izotope|acoustica|wavosaur|mp3directcut|mp3tag|format ?factory|freemake|switch sound|premiere|final cut|filmora|capcut|shotcut|openshot|kdenlive|movavi|camtasia|losslesscut|powerdirector|pinnacle|corel|videopad)"
+
+  - nome: Programa que se declara autor do arquivo
+    descricao: Mostra o conteúdo do campo de software, seja qual for o programa, porque nenhuma lista de nomes é completa. Gravadores também podem preenchê-lo.
+    nivel: info
+    se_passa: O arquivo não declara programa de gravação.
+    se_falha: O arquivo declara o programa abaixo; avalie se é um programa de edição.
+    criterio: Não deve haver chunk ISFT.
+    campo: "**/LIST:INFO/ISFT@value"
+    operador: nao_existe
+
+  - nome: Editor conhecido no originador Broadcast Wave
+    nivel: aviso
+    se_passa: O originador não é editor ou conversor conhecido.
+    se_falha: O campo Originator do Broadcast Wave traz o nome de um editor ou conversor conhecido.
+    criterio: O texto não deve conter palavra iniciada pelo nome de nenhum dos 56 editores e conversores da lista deste perfil.
+    campo: "*/bext@Originator"
+    operador: nao_regex
+    valor: *editores
+
+  - nome: Editor conhecido no histórico de codificação Broadcast Wave
+    nivel: aviso
+    se_passa: O histórico de codificação não cita editor ou conversor conhecido.
+    se_falha: O histórico de codificação (CodingHistory) cita um editor ou conversor conhecido.
+    criterio: O texto não deve conter palavra iniciada pelo nome de nenhum dos 56 editores e conversores da lista deste perfil.
+    campo: "*/bext@CodingHistory"
+    operador: nao_regex
+    valor: *editores
+
+  - nome: Editor ou conversor conhecido no aplicativo informado pelo MediaInfo
+    nivel: aviso
+    se_passa: O aplicativo de escrita informado pelo MediaInfo não é editor ou conversor conhecido.
+    se_falha: O MediaInfo informa como aplicativo de escrita um editor ou conversor conhecido.
+    criterio: O texto não deve conter palavra iniciada pelo nome de nenhum dos 56 editores e conversores da lista deste perfil.
+    mediainfo: "General.Encoded_Application"
+    operador: nao_regex
+    valor: *editores
+
+  - nome: Marcadores (cue points)
+    descricao: Marcadores são comuns em arquivos salvos por editores de áudio, mas alguns gravadores também os gravam.
+    nivel: info
+    se_passa: O arquivo não tem marcadores.
+    se_falha: O arquivo tem marcadores (chunk cue).
+    no: "*/cue "
+    operador: nao_existe
+
+  - nome: Metadados XMP
+    descricao: O chunk _PMX carrega metadados XMP, tipicamente gravados por programas da Adobe.
+    nivel: info
+    se_passa: O arquivo não tem metadados XMP.
+    se_falha: O arquivo tem metadados XMP (chunk _PMX).
+    no: "*/_PMX"
+    operador: nao_existe

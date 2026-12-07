@@ -1,0 +1,24 @@
+[package]
+name = "vfsa-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "vfsa-gui"
+path = "src/main.rs"
+
+[dependencies]
+vfsa-core = { path = "../vfsa-core" }
+vfsa-rules = { path = "../vfsa-rules" }
+vfsa-mediainfo = { path = "../vfsa-mediainfo" }
+vfsa-batch = { path = "../vfsa-batch" }
+vfsa-report = { path = "../vfsa-report" }
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "clipboard"] }
+egui_dock = "0.23"
+egui_extras = { version = "0.38", default-features = false }
+rfd = "0.18"
+sha2 = "0.10"
+serde = { workspace = true }
+serde_json = { workspace = true }
+egui_plot = "0.39"

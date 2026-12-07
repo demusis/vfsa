@@ -1,0 +1,39 @@
+# Perfil embutido do VFSA. Formato descrito em indicios-edicao-isobmff.yaml.
+
+nome: Integridade e continuidade (MP3)
+versao: "1.0"
+descricao: Verifica a sequência de quadros de áudio MPEG e as etiquetas.
+aplica_a: [MP3]
+
+regras:
+  - nome: Quadro final truncado
+    descricao: Um último quadro incompleto indica gravação ou cópia interrompida, ou corte feito em posição arbitrária do arquivo.
+    sem_diagnostico: [MP3-QUADRO-TRUNCADO, MP3-ETIQUETA-TRUNCADA]
+
+  - nome: Dados fora dos quadros e das etiquetas
+    descricao: Bytes que não pertencem a nenhum quadro nem a etiqueta conhecida podem ser restos de quadros cortados ao meio ou conteúdo inserido.
+    nivel: aviso
+    se_passa: Todo o arquivo é formado por quadros de áudio e etiquetas conhecidas.
+    sem_diagnostico: [MP3-DADOS-NAO-RECONHECIDOS]
+
+  - nome: Mudança de parâmetros de codificação entre quadros
+    descricao: Taxa de amostragem, versão e camada são fixas em uma codificação. Mudança no meio do arquivo indica trechos de codificações diferentes reunidos.
+    nivel: aviso
+    se_passa: Todos os quadros têm a mesma taxa de amostragem, versão e camada.
+    sem_diagnostico: [MP3-PARAMETROS-MUDAM]
+
+  - nome: Número de quadros declarado pelo codificador
+    descricao: O cabeçalho Xing/Info, gravado pelo codificador no primeiro quadro, declara quantos quadros o arquivo tinha ao ser criado. Cortes e junções feitos sem recodificar deixam esse número diferente do real.
+    nivel: aviso
+    se_passa: O número de quadros confere com o declarado, ou o arquivo não traz essa declaração.
+    sem_diagnostico: [MP3-CONTAGEM-DIVERGENTE]
+
+  - nome: Etiqueta ID3v2 fora do início
+    descricao: A etiqueta ID3v2 fica no início do arquivo. Uma segunda etiqueta no meio costuma marcar o ponto em que dois arquivos foram concatenados.
+    nivel: aviso
+    se_passa: Não há etiqueta ID3v2 no meio do arquivo.
+    sem_diagnostico: [MP3-ETIQUETA-NO-MEIO]
+
+  - nome: Presença de quadros de áudio
+    no: frame
+    operador: existe

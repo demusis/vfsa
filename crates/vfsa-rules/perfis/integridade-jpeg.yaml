@@ -1,0 +1,32 @@
+# Perfil embutido do VFSA. Formato descrito em indicios-edicao-isobmff.yaml.
+
+nome: Integridade estrutural (JPEG)
+versao: "1.0"
+descricao: Verifica se a imagem JPEG está completa e bem formada.
+aplica_a: [JPEG]
+
+regras:
+  - nome: Fim da imagem (marcador EOI)
+    descricao: "Sem o marcador de fim, a imagem está incompleta: cópia ou transmissão interrompida, ou recuperação parcial de dados."
+    se_passa: A imagem termina com o marcador de fim.
+    sem_diagnostico: [JPEG-SEM-EOI]
+
+  - nome: Segmentos truncados ou inválidos
+    sem_diagnostico: [JPEG-SEGMENTO-TRUNCADO, JPEG-MARCADOR-INVALIDO]
+
+  - nome: Metadados Exif bem formados
+    nivel: aviso
+    se_passa: Os metadados Exif, quando presentes, são coerentes.
+    sem_diagnostico: [EXIF-INVALIDO]
+
+  - nome: Presença das tabelas de quantização
+    no: DQT
+    operador: existe
+
+  - nome: Presença do cabeçalho de quadro
+    no: "SOF*"
+    operador: existe
+
+  - nome: Presença dos dados de imagem
+    no: SOS
+    operador: existe

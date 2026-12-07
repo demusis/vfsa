@@ -1,0 +1,12 @@
+[package]
+name = "vfsa-rules"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vfsa-core = { path = "../vfsa-core" }
+serde.workspace = true
+serde_yaml_ng = "0.10"
+regex = "1"
+roxmltree = "0.20"

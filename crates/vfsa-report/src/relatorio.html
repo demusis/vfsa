@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Relatório VFSA{% if caso.numero %} — {{ caso.numero }}{% endif %}</title>
+<style>
+  :root { --falha: #b3261e; --aviso: #8a5a00; --info: #1f5fa8; --passa: #1b6e3c; --neutro: #5f6368; --linha: #d0d4d9; }
+  * { box-sizing: border-box; }
+  body { font: 10.5pt/1.45 "Segoe UI", Arial, sans-serif; color: #1a1a1a; margin: 0 auto; max-width: 190mm; padding: 12mm 0; }
+  h1 { font-size: 18pt; margin: 0 0 2mm; }
+  h2 { font-size: 13pt; margin: 9mm 0 3mm; border-bottom: 1px solid var(--linha); padding-bottom: 1mm; }
+  h3 { font-size: 11pt; margin: 6mm 0 2mm; }
+  h4 { font-size: 10.5pt; margin: 4mm 0 1.5mm; }
+  p { margin: 0 0 2.5mm; }
+  table { border-collapse: collapse; width: 100%; margin: 0 0 3mm; }
+  th, td { border: 1px solid var(--linha); padding: 1mm 1.6mm; text-align: left; vertical-align: top; overflow-wrap: break-word; }
+  th { background: #f1f3f5; font-weight: 600; }
+  .rotulos th { width: 42mm; }
+  .mono, code { font-family: Consolas, "Courier New", monospace; font-size: 9pt; overflow-wrap: anywhere; }
+  .num { text-align: right; white-space: nowrap; }
+  .estado { font-weight: 600; white-space: nowrap; }
+  .falha { color: var(--falha); } .aviso { color: var(--aviso); } .info { color: var(--info); }
+  .passa { color: var(--passa); } .neutro { color: var(--neutro); }
+  .fraco { color: var(--neutro); }
+  .nota { border-left: 3px solid var(--linha); padding: 1mm 3mm; margin: 0 0 3mm; }
+  .regra { table-layout: fixed; }
+  .regra td { overflow-wrap: anywhere; }
+  .regra th:nth-child(1) { width: 24mm; } .regra th:nth-child(2) { width: 62mm; }
+  .evidencias { margin: 1mm 0 0; padding: 0; list-style: none; }
+  .arquivo + .arquivo { break-before: page; }
+  .resumo td, .resumo th { font-size: 9pt; }
+  @media print { body { padding: 0; max-width: none; } a { color: inherit; text-decoration: none; } tr { break-inside: avoid; } }
+  @page { size: A4; margin: 15mm; }
+</style>
+</head>
+<body>
+
+<h1>Relatório de análise estrutural de arquivos de mídia</h1>
+<p class="fraco">Gerado pelo VFSA {{ vfsa }} em {{ gerado_em }} (UTC).</p>
+
+<h2>1. Identificação</h2>
+<table class="rotulos">
+  <tr><th>Caso</th><td>{{ caso.nome or "—" }}</td></tr>
+  <tr><th>Número</th><td>{{ caso.numero or "—" }}</td></tr>
+  <tr><th>Perito</th><td>{{ caso.perito or "—" }}</td></tr>
+  <tr><th>Caso criado em (UTC)</th><td>{{ caso.criado_em }}</td></tr>
+  <tr><th>Arquivos no relatório</th><td>{{ total }}</td></tr>
+</table>
+
+<h2>2. Método e condições da análise</h2>
+<p>Cada arquivo foi aberto somente para leitura. Foram calculados os resumos criptográficos SHA-512, SHA-256 e MD5, lida a
+estrutura do contêiner (nós, campos e respectivas posições em bytes), obtidos os metadados técnicos pela MediaInfoLib
+e aplicados os perfis de verificação relacionados abaixo.</p>
+<table class="rotulos">
+  <tr><th>Programa</th><td>VFSA {{ vfsa }}</td></tr>
+  <tr><th>MediaInfoLib</th><td>{% for m in mediainfo %}{{ m }}{% if not loop.last %}; {% endif %}{% else %}não utilizada{% endfor %}</td></tr>
+  <tr><th>Perfis aplicados</th><td>{% for p in perfis %}{{ p }}{% if not loop.last %}<br>{% endif %}{% else %}nenhum{% endfor %}</td></tr>
+  <tr><th>Referências de origem</th><td>{% for r in referencias %}{{ r }}{% if not loop.last %}; {% endif %}{% else %}nenhuma{% endfor %}</td></tr>
+</table>
+<div class="nota">
+<p><strong>Como ler os resultados.</strong> Cada regra examina um aspecto do arquivo e termina em um destes estados:
+<span class="estado passa">Sem achado</span> (nada a apontar naquele aspecto);
+<span class="estado info">Observação</span> (característica a considerar, de pouco peso isolado);
+<span class="estado aviso">Indício</span> (traço que costuma acompanhar edição ou reprocessamento);
+<span class="estado falha">Falha</span> (defeito de integridade da estrutura);
+<span class="estado neutro">Não avaliada</span> (a regra não pôde ser aplicada àquele arquivo, pelo motivo indicado; não equivale a aprovação nem a reprovação).</p>
+<p>Um indício é um ponto a examinar, não uma conclusão: equipamentos e aplicativos legítimos também podem produzir
+os mesmos traços, e a ausência de indícios não demonstra que o arquivo é original.</p>
+<p>A similaridade com referências de origem é uma medida de proximidade entre a estrutura do arquivo e a de arquivos
+de origem conhecida. Não é uma probabilidade e não identifica a origem por si só.</p>
+</div>
+
+<h2>3. Quadro geral</h2>
+<p>Estado geral = pior resultado entre os perfis aplicáveis ao arquivo.
+{{ contagem.falha }} com falha, {{ contagem.aviso }} com indício, {{ contagem.info }} com observação,
+{{ contagem.passa }} sem achados, {{ contagem.sem_perfil }} sem perfil aplicável, {{ contagem.erro }} não lido(s).</p>
+<table class="resumo">
+  <tr><th>Nº</th><th>Arquivo</th><th>Formato</th><th class="num">Tamanho (bytes)</th><th>SHA-256</th><th>Estado geral</th><th>Referência mais próxima</th></tr>
+  {% for a in arquivos %}
+  <tr>
+    <td class="num">{{ a.n }}</td>
+    <td><a href="#arq{{ a.n }}">{{ a.nome }}</a></td>
+    <td>{{ a.formato or "—" }}</td>
+    <td class="num">{{ a.tamanho }}</td>
+    <td class="mono">{{ a.sha256 or "—" }}</td>
+    <td class="estado {{ a.classe }}">{{ a.estado }}</td>
+    <td>{% if a.origem %}{{ a.origem[0].referencia }} ({{ a.origem[0].total }}){% else %}—{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+
+<h2>4. Resultados por arquivo</h2>
+{% for a in arquivos %}
+<section class="arquivo" id="arq{{ a.n }}">
+<h3>4.{{ a.n }}. {{ a.nome }}</h3>
+<table class="rotulos">
+  <tr><th>Caminho</th><td class="mono">{{ a.caminho }}</td></tr>
+  {% if a.erro %}
+  <tr><th>Erro</th><td class="falha">{{ a.erro }}</td></tr>
+  {% else %}
+  <tr><th>Tamanho</th><td>{{ a.tamanho }} bytes</td></tr>
+  {% if a.sha512 %}<tr><th>SHA-512</th><td class="mono">{{ a.sha512 }}</td></tr>{% endif %}
+  <tr><th>SHA-256</th><td class="mono">{{ a.sha256 }}</td></tr>
+  <tr><th>MD5</th><td class="mono">{{ a.md5 }}</td></tr>
+  <tr><th>Formato estrutural</th><td>{{ a.formato }}</td></tr>
+  <tr><th>MediaInfoLib</th><td>{{ a.mediainfo }}</td></tr>
+  <tr><th>Diagnósticos da estrutura</th><td>{{ a.erros }} erro(s), {{ a.avisos }} aviso(s), {{ a.infos }} informação(ões)</td></tr>
+  <tr><th>Grupo de estrutura</th><td class="mono">{{ a.grupo or "—" }}</td></tr>
+  {% endif %}
+  <tr><th>Analisado em (UTC)</th><td>{{ a.analisado_em }}</td></tr>
+</table>
+
+{% if a.resumo %}
+<h4>Metadados técnicos (MediaInfoLib)</h4>
+<table class="rotulos">
+  {% for r in a.resumo %}<tr><th>{{ r[0] }}</th><td>{{ r[1] }}</td></tr>{% endfor %}
+</table>
+{% endif %}
+
+{% if a.origem %}
+<h4>Proximidade com referências de origem</h4>
+<table>
+  <tr><th>Referência</th><th>Exemplar mais próximo</th><th class="num">Similaridade</th><th class="num">Estrutura</th><th class="num">Campos</th></tr>
+  {% for o in a.origem %}
+  <tr><td>{{ o.referencia }}</td><td>{{ o.exemplar }}</td><td class="num">{{ o.total }}</td><td class="num">{{ o.estrutura }}</td><td class="num">{{ o.campos }}</td></tr>
+  {% endfor %}
+</table>
+{% endif %}
+
+{% if a.anotacoes %}
+<h4>Anotações do perito</h4>
+<table>
+  <tr><th>Offset</th><th class="num">Tamanho (bytes)</th><th>Local</th><th>Observação</th></tr>
+  {% for x in a.anotacoes %}
+  <tr><td class="mono">{{ x.offset }}</td><td class="num">{{ x.tamanho }}</td><td class="mono">{{ x.local or "—" }}</td><td>{{ x.observacao or "—" }}</td></tr>
+  {% endfor %}
+</table>
+{% endif %}
+
+{% for p in a.perfis %}
+<h4>{{ p.nome }} — <span class="estado {{ p.classe }}">{{ p.estado }}</span></h4>
+<p class="fraco">{{ p.contagens }}</p>
+<table class="regra">
+  <tr><th>Estado</th><th>O que foi examinado</th><th>Resultado</th></tr>
+  {% for l in p.linhas %}
+  <tr>
+    <td class="estado {{ l.classe }}">{{ l.estado }}</td>
+    <td style="padding-left: {{ 1.6 + l.nivel * 4 }}mm">{% if l.grupo %}<strong>{{ l.nome }}</strong>{% else %}{{ l.nome }}{% endif %}
+      {% if l.descricao %}<br><span class="fraco">{{ l.descricao }}</span>{% endif %}</td>
+    <td>{{ l.resultado }}
+      {% if l.detalhe and not l.grupo %}<br><span class="fraco">Critério: {{ l.detalhe }}</span>{% endif %}
+      {% if l.evidencias %}<br><span class="fraco">{% if l.passou %}Valores examinados:{% else %}Encontrado:{% endif %}</span><ul class="evidencias">
+        {% for e in l.evidencias %}<li class="mono">{% if e.offset %}{{ e.offset }}&nbsp; {% endif %}{{ e.texto }}</li>{% endfor %}
+      </ul>{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% endfor %}
+{% if a.omitidos %}<p class="fraco">{{ a.omitidos }} perfil(is) não se aplicam ao formato deste arquivo.</p>{% endif %}
+</section>
+{% endfor %}
+
+<h2>5. Registro de auditoria do caso</h2>
+<table class="resumo">
+  <tr><th>Quando (UTC)</th><th>Evento</th><th>Detalhe</th></tr>
+  {% for e in auditoria %}
+  <tr><td class="mono">{{ e.quando }}</td><td>{{ e.evento }}</td><td class="mono">{{ e.detalhe }}</td></tr>
+  {% endfor %}
+</table>
+
+</body>
+</html>

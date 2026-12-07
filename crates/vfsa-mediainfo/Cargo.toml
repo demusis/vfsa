@@ -1,0 +1,10 @@
+[package]
+name = "vfsa-mediainfo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+vfsa-core = { path = "../vfsa-core" }
+libloading = "0.8"
+roxmltree = "0.20"

@@ -1,0 +1,51 @@
+# Perfil embutido do VFSA. Formato descrito em indicios-edicao-isobmff.yaml.
+
+nome: Integridade estrutural (MP4/MOV/3GP)
+versao: "1.2"
+descricao: Verifica se o container está completo e bem formado.
+aplica_a: [ISO-BMFF]
+
+regras:
+  - nome: Caixas truncadas
+    descricao: Uma caixa que declara mais bytes do que existem indica arquivo incompleto (gravação interrompida, cópia parcial, recuperação de dados).
+    sem_diagnostico: [ISO-CAIXA-TRUNCADA, ISO-CABECALHO-TRUNCADO]
+
+  - nome: Tamanhos de caixa inválidos
+    sem_diagnostico: [ISO-TAMANHO-INVALIDO, ISO-PROFUNDIDADE]
+
+  - nome: Campos de caixas incompletos
+    nivel: aviso
+    sem_diagnostico: [ISO-CAMPOS-TRUNCADOS]
+
+  - nome: Correspondência entre o índice e os dados de mídia
+    descricao: Cada amostra descrita no índice deve estar dentro dos dados de mídia. Quando não está, o índice pertence a outro arquivo, foi alterado, ou os dados foram truncados ou deslocados.
+    se_passa: Todas as amostras do índice estão dentro dos dados de mídia.
+    sem_diagnostico: [ISO-AMOSTRA-FORA-DO-MDAT]
+
+  - nome: Coerência das tabelas de amostras
+    nivel: aviso
+    se_passa: As tabelas de amostras são coerentes entre si.
+    sem_diagnostico: [ISO-TABELAS-INCOERENTES]
+
+  - nome: Presença da caixa ftyp
+    no: ftyp
+    operador: existe
+
+  - nome: Presença do índice do filme (moov)
+    descricao: Sem moov o arquivo não é reproduzível; é o caso típico de gravação interrompida antes da finalização.
+    no: moov
+    operador: existe
+
+  - nome: Presença de dados de mídia
+    grupo: ou
+    itens:
+      - nome: Caixa mdat
+        no: mdat
+        operador: existe
+      - nome: Fragmentos (moof)
+        no: moof
+        operador: existe
+
+  - nome: Presença de ao menos uma trilha
+    no: moov/trak
+    operador: existe

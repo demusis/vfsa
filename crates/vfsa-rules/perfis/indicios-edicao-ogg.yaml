@@ -1,0 +1,46 @@
+# Perfil embutido do VFSA. Formato descrito em indicios-edicao-isobmff.yaml.
+# Regra não satisfeita é um INDÍCIO a ser examinado, não uma conclusão.
+
+nome: Indícios de edição ou reprocessamento (Ogg)
+versao: "1.2"
+descricao: >
+  Nomes de editores e conversores no pacote de comentários do fluxo.
+aplica_a: [Ogg]
+
+regras:
+  - nome: Editor ou conversor conhecido no fornecedor do codificador
+    descricao: O campo vendor identifica a biblioteca que codificou o áudio.
+    nivel: aviso
+    se_passa: O fornecedor do codificador não é de editor ou conversor conhecido.
+    se_falha: O fornecedor do codificador (vendor) é de um editor ou conversor conhecido.
+    criterio: O texto não deve conter palavra iniciada pelo nome de nenhum dos 42 editores e conversores da lista deste perfil.
+    campo: "OggS/comments@vendor"
+    operador: nao_regex
+    valor: &editores "(?i)\\b(?:lavf|lavc|ffmpeg|libav|audacity|adobe|audition|premiere|sound ?forge|wavelab|reaper|pro ?tools|goldwave|ocenaudio|wavepad|cool edit|virtualdub|avidemux|vegas|davinci|handbrake|vlc|bandicut|bandicam|nero|sox|foobar|dbpoweramp|fl studio|cubase|logic pro|garageband|ableton|studio one|izotope|acoustica|wavosaur|mp3directcut|mp3tag|format ?factory|freemake|switch sound)"
+
+  - nome: Editor ou conversor conhecido na etiqueta ENCODER
+    nivel: aviso
+    se_passa: A etiqueta ENCODER não cita editor ou conversor conhecido.
+    se_falha: A etiqueta ENCODER cita um editor ou conversor conhecido.
+    criterio: O texto não deve conter palavra iniciada pelo nome de nenhum dos 42 editores e conversores da lista deste perfil.
+    campo: "OggS/comments@ENCODER"
+    operador: nao_regex
+    valor: *editores
+
+  - nome: Codificador declarado no arquivo
+    descricao: Mostra o fornecedor do codificador, seja qual for, porque nenhuma lista de nomes é completa. Todo arquivo Ogg traz esse campo; avalie se o nome é compatível com a origem alegada.
+    nivel: info
+    se_passa: O arquivo não declara fornecedor de codificador.
+    se_falha: O arquivo declara o codificador abaixo.
+    criterio: Campo informativo; é sempre mostrado quando existe.
+    campo: "OggS/comments@vendor"
+    operador: nao_existe
+
+  - nome: Editor ou conversor conhecido no aplicativo informado pelo MediaInfo
+    nivel: aviso
+    se_passa: O aplicativo de escrita informado pelo MediaInfo não é editor ou conversor conhecido.
+    se_falha: O MediaInfo informa como aplicativo de escrita um editor ou conversor conhecido.
+    criterio: O texto não deve conter palavra iniciada pelo nome de nenhum dos 42 editores e conversores da lista deste perfil.
+    mediainfo: "General.Encoded_Application"
+    operador: nao_regex
+    valor: *editores

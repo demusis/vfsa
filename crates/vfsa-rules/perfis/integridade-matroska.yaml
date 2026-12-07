@@ -1,0 +1,35 @@
+# Perfil embutido do VFSA. Formato descrito em indicios-edicao-isobmff.yaml.
+
+nome: Integridade estrutural (MKV/WebM)
+versao: "1.1"
+descricao: Verifica se o container Matroska/WebM está completo e bem formado.
+aplica_a: [Matroska]
+
+regras:
+  - nome: Elementos truncados
+    descricao: Um elemento que declara mais bytes do que existem indica arquivo incompleto (gravação interrompida, cópia parcial, recuperação de dados).
+    sem_diagnostico: [EBML-ELEMENTO-TRUNCADO, EBML-CABECALHO-TRUNCADO]
+
+  - nome: CRC-32 dos elementos
+    descricao: Quando um elemento traz CRC-32, ele cobre o restante do seu conteúdo. CRC inválido indica alteração posterior à gravação, ou corrupção.
+    sem_diagnostico: [EBML-CRC-INVALIDO]
+
+  - nome: Dados que não formam elementos
+    descricao: Bytes fora da estrutura podem ser sobras de outra gravação ou conteúdo anexado.
+    sem_diagnostico: [EBML-DADOS-NAO-RECONHECIDOS, EBML-TAMANHO-INVALIDO, EBML-PROFUNDIDADE]
+
+  - nome: Elementos fora do lugar previsto pelo esquema
+    nivel: aviso
+    sem_diagnostico: [EBML-PAI-INVALIDO]
+
+  - nome: Presença do segmento
+    no: Segment
+    operador: existe
+
+  - nome: Presença das informações do segmento
+    no: Segment/Info
+    operador: existe
+
+  - nome: Presença de ao menos uma trilha
+    no: Segment/Tracks/TrackEntry
+    operador: existe

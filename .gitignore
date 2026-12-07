@@ -1,0 +1,5 @@
+/target
+/dist/
+# Configuração local do Cargo (aponta a pasta de compilação para fora do Drive).
+/.cargo/config.toml
+*.sqlite-journal

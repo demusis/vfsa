@@ -1,0 +1,18 @@
+[package]
+name = "vfsa-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "vfsa"
+path = "src/main.rs"
+
+[dependencies]
+vfsa-core = { path = "../vfsa-core" }
+serde_json.workspace = true
+vfsa-rules = { path = "../vfsa-rules" }
+vfsa-mediainfo = { path = "../vfsa-mediainfo" }
+serde.workspace = true
+vfsa-batch = { path = "../vfsa-batch" }
+vfsa-report = { path = "../vfsa-report" }
