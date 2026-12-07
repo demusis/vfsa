@@ -277,3 +277,54 @@ fn anotacoes_no_caso() {
     assert_eq!(todas["abc"], vec![Anotacao { offset: 1, tamanho: 2, local: String::new(), observacao: "x".into() }]);
     assert_eq!(caso.auditoria().unwrap().iter().filter(|e| e.evento == "anotacoes_gravadas").count(), 2);
 }
+
+#[test]
+fn comparacao_estrutural() {
+    use crate::comparar::{comparar, Tipo};
+    let p = |b: &[u8]| vfsa_core::parse(b);
+    let a = p(&mp4(b"mp42", "Core Media Video", false, 1));
+    // Mesmo gravador, outro conteúdo: nenhuma diferença.
+    let c = comparar(&a, &p(&mp4(b"mp42", "Core Media Video", false, 9)));
+    assert_eq!(c.diferencas, vec![]);
+    assert_eq!((c.nos_pareados, c.nos_iguais), (7, 7));
+
+    // Outro gravador: marca e nome do manipulador diferem; a estrutura é a mesma.
+    let c = comparar(&a, &p(&mp4(b"isom", "VideoHandler", false, 1)));
+    let d: Vec<_> = c.diferencas.iter().map(|d| (d.tipo, d.caminho.as_str(), d.campo.as_str(), d.valor_a.as_str(), d.valor_b.as_str())).collect();
+    assert_eq!(d, [(Tipo::CampoDiferente, "ftyp", "major_brand", "mp42", "isom"), (Tipo::CampoDiferente, "moov/trak/mdia/hdlr", "name", "Core Media Video", "VideoHandler")]);
+    assert_eq!(c.diferencas[0].a, Some((8, 4)));
+    assert_eq!((c.nos_pareados, c.nos_iguais), (7, 5));
+
+    // Ordem trocada (moov antes de mdat): um nó "sai" de um lugar e "entra" em outro.
+    let c = comparar(&a, &p(&mp4(b"mp42", "Core Media Video", true, 1)));
+    assert_eq!(c.diferencas.iter().map(|d| d.tipo).collect::<Vec<_>>(), [Tipo::PosicaoDiferente]);
+    assert_eq!((c.nos_pareados, c.nos_iguais), (7, 6)); // o conteúdo do nó movido é comparado
+    assert!(c.diferencas[0].a.is_some() && c.diferencas[0].b.is_some());
+
+    // Nó a mais no meio não desalinha os seguintes.
+    let mut com_free = mp4(b"mp42", "Core Media Video", false, 1);
+    com_free.splice(20..20, bx(b"free", &[0; 4]));
+    let c = comparar(&a, &p(&com_free));
+    assert_eq!(c.diferencas.iter().map(|d| (d.tipo, d.caminho.as_str())).collect::<Vec<_>>(), [(Tipo::SoEmB, "free")]);
+    assert_eq!(c.nos_iguais, 7);
+
+    // Níveis muito grandes são comparados por contagem.
+    let muitos = |n: usize| {
+        let mut d = bx(b"ftyp", b"isom    ");
+        for _ in 0..n {
+            d.extend(bx(b"moof", &[]));
+        }
+        p(&d)
+    };
+    assert_eq!(comparar(&muitos(500), &muitos(500)).diferencas, vec![]);
+    assert_eq!(comparar(&muitos(20), &muitos(20)).nos_pareados, 4); // repetitivo: só os iniciais
+    assert_eq!(comparar(&muitos(20), &muitos(19)).contar(Tipo::ContagemDiferente), 1);
+    let c = comparar(&muitos(500), &muitos(498));
+    assert_eq!(c.diferencas.len(), 1);
+    assert_eq!((c.diferencas[0].tipo, c.diferencas[0].valor_a.as_str(), c.diferencas[0].valor_b.as_str()), (Tipo::ContagemDiferente, "1 ftyp, 500 moof", "1 ftyp, 498 moof"));
+
+    // Formatos diferentes: tudo de um lado e tudo do outro.
+    let c = comparar(&a, &p(b"RIFF   WAVE"));
+    assert_eq!((c.formato_a.as_str(), c.formato_b.as_str(), c.nos_pareados), ("ISO-BMFF", "RIFF", 0));
+    assert_eq!((c.contar(Tipo::SoEmA), c.contar(Tipo::SoEmB)), (3, 1));
+}

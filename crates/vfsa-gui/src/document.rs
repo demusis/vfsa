@@ -516,6 +516,8 @@ pub struct Document {
     // Estado de rolagem do hex (linha do topo e resto fracionário).
     pub hex_top: u64,
     pub hex_frac: f32,
+    /// Arrasto em andamento no hex: (byte âncora, começou na coluna ASCII).
+    pub hex_arrasto: Option<(u64, bool)>,
 
     // Busca
     pub search_job: Option<SearchJob>,
@@ -558,6 +560,7 @@ impl Document {
             seen: [0; Panel::TOTAL],
             hex_top: 0,
             hex_frac: 0.0,
+            hex_arrasto: None,
             search_job: None,
             search_results: None,
             resultados: Vec::new(),

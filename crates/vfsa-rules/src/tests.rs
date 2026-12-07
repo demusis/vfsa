@@ -269,7 +269,7 @@ fn perfil_invalido_e_erro_explicito() {
 #[test]
 fn perfis_embutidos_carregam_e_avaliam() {
     let perfis = embutidos();
-    assert_eq!(perfis.len(), 14);
+    assert_eq!(perfis.len(), 15);
     // Perfis de outros formatos não se aplicam a um arquivo ISO-BMFF.
     for p in &perfis[2..] {
         let r = avaliar(p, &Documento { arquivo: &arquivo(), fatos: None });

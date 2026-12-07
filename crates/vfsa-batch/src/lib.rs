@@ -11,6 +11,7 @@
 
 pub mod assinatura;
 mod caso;
+pub mod comparar;
 pub mod util;
 
 pub use assinatura::{Assinatura, Exemplar, Proximidade, Referencia, Similaridade};

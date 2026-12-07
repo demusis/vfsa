@@ -33,13 +33,14 @@ pub enum Tab {
     Perfis,
     MediaInfo,
     Grafico,
+    Comparar,
     Mensagens,
     Anotacoes,
     Lote,
 }
 
 impl Tab {
-    pub const TODAS: [Tab; 10] = [
+    pub const TODAS: [Tab; 11] = [
         Tab::Explorador,
         Tab::Estrutura,
         Tab::Lote,
@@ -48,6 +49,7 @@ impl Tab {
         Tab::Perfis,
         Tab::MediaInfo,
         Tab::Grafico,
+        Tab::Comparar,
         Tab::Mensagens,
         Tab::Anotacoes,
     ];
@@ -61,6 +63,7 @@ impl Tab {
             Tab::Perfis => "Perfis",
             Tab::MediaInfo => "MediaInfo",
             Tab::Grafico => "Gráficos",
+            Tab::Comparar => "Comparar",
             Tab::Mensagens => "Mensagens",
             Tab::Anotacoes => "Anotações",
             Tab::Lote => "Lote",
@@ -195,6 +198,10 @@ pub struct AppState {
     pub mi_ui: EstadoMediaInfo,
     /// Estado do painel "Gráficos" (por documento).
     pub grafico: panels::grafico::EstadoGrafico,
+    /// Estado da aba "Comparar".
+    pub comparar: panels::comparar::EstadoComparar,
+    /// Buscas salvas (embutidas + do usuário).
+    pub buscas: crate::buscas::EstadoBuscas,
     pub dialogos: Vec<Dialogo>,
     pub pedido: Option<Pedido>,
     /// Última pasta usada para anotações nesta sessão.
@@ -216,7 +223,8 @@ pub fn active_doc(entries: &mut [Entry], active: Option<u64>) -> Option<&mut Doc
 
 impl AppState {
     fn novo() -> Self {
-        AppState {
+        let (buscas, erro_buscas) = crate::buscas::EstadoBuscas::carregar();
+        let mut st = AppState {
             entries: Vec::new(),
             active: None,
             ultimo_aberto: None,
@@ -244,13 +252,19 @@ impl AppState {
             perfis_mostrar_na: false,
             mi_ui: EstadoMediaInfo { filtro: String::new(), cache: None },
             grafico: Default::default(),
+            comparar: Default::default(),
+            buscas,
             dialogos: Vec::new(),
             pedido: None,
             dir_anotacoes: None,
             lote: crate::caso_ui::EstadoLote::novo(),
             assin: crate::caso_ui::EstadoAssinaturas::novo(),
             focar_aba: None,
+        };
+        if let Some(e) = erro_buscas {
+            st.erro("Buscas salvas", e);
         }
+        st
     }
 
     pub fn adicionar_perfil(&mut self, perfil: Perfil, origem: Option<PathBuf>) {
@@ -778,7 +792,7 @@ pub fn layout_padrao() -> DockState<Tab> {
     let [topo, _base] = tree.split_below(
         NodeIndex::root(),
         0.62,
-        vec![Tab::Hex, Tab::Perfis, Tab::MediaInfo, Tab::Grafico, Tab::Mensagens, Tab::Anotacoes],
+        vec![Tab::Hex, Tab::Perfis, Tab::MediaInfo, Tab::Grafico, Tab::Comparar, Tab::Mensagens, Tab::Anotacoes],
     );
     let [centro, _esq] = tree.split_left(topo, 0.22, vec![Tab::Explorador]);
     let _ = tree.split_right(centro, 0.68, vec![Tab::Propriedades]);
@@ -809,6 +823,7 @@ impl TabViewer for Visualizador<'_> {
             Tab::Perfis => panels::perfis::ui(ui, self.st),
             Tab::MediaInfo => panels::mediainfo::ui(ui, self.st),
             Tab::Grafico => panels::grafico::ui(ui, self.st),
+            Tab::Comparar => panels::comparar::ui(ui, self.st),
             Tab::Mensagens => panels::mensagens::ui(ui, self.st),
             Tab::Anotacoes => panels::anotacoes::ui(ui, self.st),
             Tab::Lote => panels::lote::ui(ui, self.st),
@@ -902,6 +917,55 @@ impl VfsaApp {
         }
         if let Some(i) = fechar {
             self.st.erros_perfil.remove(i);
+        }
+    }
+
+    /// Janela "Salvar busca atual": pede o nome e grava em `%APPDATA%\VFSAuscas.json`.
+    fn janela_salvar_busca(&mut self, ctx: &egui::Context) {
+        let Some((mut nome, mut erro)) = self.st.buscas.dialogo.take() else { return };
+        let (modo, consulta) = (self.st.barra.modo, self.st.barra.consulta.clone());
+        let mut fechar = false;
+        let mut salvar = false;
+        egui::Window::new("Salvar busca atual").id(Id::unique("janela_salvar_busca")).collapsible(false).resizable(false).show(ctx, |ui| {
+            ui.label(RichText::new(format!("{}: {}", modo.rotulo(), consulta)).font(mono()));
+            ui.add_space(4.0);
+            ui.label("Nome:");
+            let r = ui.add(TextEdit::singleline(&mut nome).desired_width(280.0));
+            if !r.has_focus() && erro.is_none() && nome.is_empty() {
+                r.request_focus();
+            }
+            if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                salvar = true;
+            }
+            if let Some(e) = &erro {
+                ui.colored_label(panels::cor_severidade(vfsa_core::Severity::Error), e);
+            }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if ui.button("Salvar").clicked() {
+                    salvar = true;
+                }
+                if ui.button("Cancelar").clicked() {
+                    fechar = true;
+                }
+            });
+        });
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            fechar = true;
+        }
+        if salvar {
+            match self.st.buscas.adicionar(&nome, modo, &consulta) {
+                Ok(()) => {
+                    if let Err(e) = self.st.buscas.gravar() {
+                        self.st.erro("Erro ao salvar as buscas", e);
+                    }
+                    return;
+                }
+                Err(e) => erro = Some(e),
+            }
+        }
+        if !fechar {
+            self.st.buscas.dialogo = Some((nome, erro));
         }
     }
 
@@ -1294,6 +1358,9 @@ impl VfsaApp {
             }
         }
         let barra = &mut self.st.barra;
+        let buscas = &mut self.st.buscas;
+        let mut aplicar: Option<crate::buscas::BuscaSalva> = None;
+        let mut remover: Option<String> = None;
         ui.horizontal(|ui| {
             if ui.button("Abrir arquivo…").on_hover_text("Abrir um ou mais arquivos de mídia (Ctrl+O)").clicked() {
                 panels::pedir_abrir(ui.ctx());
@@ -1336,6 +1403,28 @@ impl VfsaApp {
                 nav = Some(!ui.input(|i| i.modifiers.shift));
                 r.request_focus();
             }
+            ui.menu_button("Salvas", |ui| {
+                let pode = !barra.consulta.trim().is_empty() && search::validate(&SearchKey { mode: barra.modo, query: barra.consulta.clone() }).is_ok();
+                let r = ui.add_enabled(pode, egui::Button::new("Salvar busca atual…"));
+                if r.on_disabled_hover_text("Digite uma consulta válida na caixa de busca.").clicked() {
+                    buscas.dialogo = Some((String::new(), None));
+                    ui.close();
+                }
+                ui.separator();
+                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                    for b in buscas.todas() {
+                        ui.horizontal(|ui| {
+                            if ui.button(crate::buscas::rotulo(&b)).on_hover_text("Aplicar esta busca").clicked() {
+                                aplicar = Some(b.clone());
+                                ui.close();
+                            }
+                            if !b.embutida && ui.small_button("Remover").on_hover_text("Remover esta busca salva").clicked() {
+                                remover = Some(b.nome.clone());
+                            }
+                        });
+                    }
+                });
+            });
             if ui.button("Anterior").clicked() {
                 nav = Some(false);
             }
@@ -1352,6 +1441,18 @@ impl VfsaApp {
                 ui.colored_label(panels::cor_severidade(vfsa_core::Severity::Error), e);
             }
         });
+        if let Some(b) = aplicar {
+            self.st.barra.modo = b.modo;
+            self.st.barra.consulta = b.consulta;
+            nav = Some(true);
+        }
+        if let Some(nome) = remover {
+            if self.st.buscas.remover(&nome) {
+                if let Err(e) = self.st.buscas.gravar() {
+                    self.st.erro("Erro ao salvar as buscas", e);
+                }
+            }
+        }
         if nav.is_some() {
             self.st.barra.nav_pendente = nav;
         }
@@ -1523,6 +1624,7 @@ impl eframe::App for VfsaApp {
 
         self.janelas_de_erro(&ctx);
         self.janelas_dialogo(&ctx);
+        self.janela_salvar_busca(&ctx);
         crate::caso_ui::janelas(&ctx, &mut self.st);
         self.focar_aba_pedida();
 

@@ -227,3 +227,48 @@ fn relatorio_(args: &[String]) -> Result<(), String> {
     }
     Ok(())
 }
+
+pub fn comparar(args: &[String]) -> ExitCode {
+    match comparar_(args) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn comparar_(args: &[String]) -> Result<ExitCode, String> {
+    use vfsa_batch::comparar::Tipo;
+    let a = separar(args, &[], &["--json"])?;
+    let [pa, pb] = a.pos.as_slice() else {
+        return Err("comparar: informe exatamente dois arquivos.".into());
+    };
+    let abrir = |p: &String| vfsa_core::Evidence::open(p).map_err(|e| format!("Não foi possível abrir '{p}': {e}"));
+    let (ea, eb) = (abrir(pa)?, abrir(pb)?);
+    let c = vfsa_batch::comparar::comparar(&vfsa_core::parse(ea.bytes()), &vfsa_core::parse(eb.bytes()));
+    if a.marcas.iter().any(|m| m == "--json") {
+        println!("{}", serde_json::to_string_pretty(&c).map_err(|e| e.to_string())?);
+    } else {
+        println!("A: {pa}  ({})
+B: {pb}  ({})", c.formato_a, c.formato_b);
+        println!("{} nós pareados, {} deles com todos os campos iguais; {} diferença(s){}", c.nos_pareados, c.nos_iguais, c.diferencas.len(), if c.limitada { " (lista cortada)" } else { "" });
+        let pos = |i: Option<(u64, u64)>| i.map_or("          ".to_string(), |(o, _)| format!("0x{o:08X}"));
+        for d in &c.diferencas {
+            match d.tipo {
+                Tipo::SoEmA => println!("  só em A   {}  {}", pos(d.a), d.caminho),
+                Tipo::SoEmB => println!("  só em B   {}  {}", pos(d.b), d.caminho),
+                Tipo::PosicaoDiferente => println!("  posição   {}  {}  (em B: {})", pos(d.a), d.caminho, pos(d.b)),
+                Tipo::CampoDiferente => println!("  difere    {}  {}@{}
+              A: {}
+              B: {}", pos(d.a), d.caminho, d.campo, d.valor_a, d.valor_b),
+                Tipo::CampoSoEmA => println!("  campo só em A  {}  {}@{} = {}", pos(d.a), d.caminho, d.campo, d.valor_a),
+                Tipo::CampoSoEmB => println!("  campo só em B  {}  {}@{} = {}", pos(d.b), d.caminho, d.campo, d.valor_b),
+                Tipo::ContagemDiferente => println!("  contagem  {}
+              A: {}
+              B: {}", d.caminho, d.valor_a, d.valor_b),
+            }
+        }
+    }
+    Ok(ExitCode::from(!c.diferencas.is_empty() as u8))
+}

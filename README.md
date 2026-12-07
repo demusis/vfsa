@@ -9,11 +9,12 @@ A ideia de verificar arquivos por políticas vem do [MediaConch](https://github.
 ## O que ele faz
 
 - **Estrutura detalhada:** árvore de nós (caixas, chunks, páginas, elementos, pacotes, quadros) com o offset e o tamanho de cada nó e de cada campo.
-- **Painéis sincronizados:** Explorador, Estrutura, Propriedades, Hex, Perfis, MediaInfo, Gráficos, Mensagens e Anotações. Selecionar em um painel leva os outros ao mesmo ponto do arquivo.
+- **Painéis sincronizados:** Explorador, Estrutura, Propriedades, Hex, Perfis, MediaInfo, Gráficos, Comparar, Mensagens e Anotações. Selecionar em um painel leva os outros ao mesmo ponto do arquivo.
 - **Perfis de verificação:** regras em YAML avaliadas sobre a estrutura e sobre os metadados do MediaInfo. Cada regra termina em *Sem achado*, *Observação*, *Indício*, *Falha* ou *Não avaliada*, com o valor encontrado e o offset.
 - **Lote e caso:** análise de pastas inteiras em paralelo, gravada em um caso (SQLite) com log de auditoria; tabela comparativa exportável em CSV.
 - **Hashes:** SHA-512, SHA-256 e MD5 de cada arquivo.
 - **Assinaturas de origem:** comparação da estrutura de um arquivo com a de arquivos de origem conhecida. É uma medida de proximidade, não uma identificação.
+- **Comparação de dois arquivos:** nós presentes só em um deles, nós em posição diferente e campos com valores diferentes.
 - **Gráficos:** evolução de uma grandeza (tempo, número do quadro, tamanho) ao longo do arquivo, para evidenciar saltos e regressões.
 - **Anotações:** marcação de trechos com observação do perito, gravadas no caso ou em arquivo.
 - **Laudo:** relatório em HTML pronto para A4, com PDF opcional.
@@ -32,8 +33,10 @@ Os arquivos analisados são sempre abertos somente para leitura. O programa não
 | MP3 | `.mp3` `.mp2` | Etiquetas ID3, quadros, cabeçalho Xing/Info/LAME |
 | JPEG | `.jpg` `.jpeg` | Segmentos, tabelas de quantização, Exif, XMP |
 | DAV (Dahua) | `.dav` | Quadros com canal, número, data/hora do gravador; unidades NAL |
+| MPEG-PS e Hikvision | `.mpg` `.vob` `.ps`, gravações com cabeçalho `IMKH` | Pacotes com o relógio SCR, PES com PTS/DTS, unidades NAL |
+| H.264/H.265 elementar | `.264` `.h264` `.265` `.hevc` | Unidades NAL |
 
-Para os demais formatos ficam disponíveis o painel Hex e os metadados do MediaInfo.
+Em formatos não reconhecidos, o programa procura vídeo H.264/H.265 embutido (comum em arquivos proprietários de gravadores) e lista as unidades NAL que encontrar; os cabeçalhos do contêiner entre elas não são interpretados. Quando não há vídeo embutido, informa o tipo do arquivo se a assinatura inicial for conhecida (PNG, FLAC, ASF, ZIP e outros). Em qualquer caso ficam disponíveis o painel Hex e os metadados do MediaInfo.
 
 ## Instalação
 
@@ -67,13 +70,14 @@ vfsa lote <arquivos e pastas>... --caso <pasta> [--recursivo] [--csv <arquivo>]
 vfsa assinatura criar <nome> <arquivos de referência>...
 vfsa assinatura listar
 vfsa relatorio --caso <pasta> --saida <arquivo.html> [--pdf] [--so-achados]
+vfsa comparar <arquivo A> <arquivo B> [--json]
 ```
 
 `vfsa` sem argumentos mostra a ajuda completa. O PDF do relatório é gerado pelo Microsoft Edge em modo sem janela.
 
 ## Perfis de verificação
 
-O programa traz 14 perfis embutidos, em `crates/vfsa-rules/perfis/`: um de integridade para cada formato e um de indícios de edição para os formatos que registram o programa de gravação.
+O programa traz 15 perfis embutidos, em `crates/vfsa-rules/perfis/`: um de integridade para cada formato e um de indícios de edição para os formatos que registram o programa de gravação.
 
 Um perfil é um arquivo YAML. Exemplo de regra:
 
@@ -132,6 +136,7 @@ O script compila, confere o SHA-256 da DLL do MediaInfo e grava o instalador em 
 ## Limitações conhecidas
 
 - O formato DAV é proprietário; a leitura segue a interpretação conhecida por engenharia reversa e ainda não foi conferida com arquivos reais.
+- O cabeçalho `IMKH` das gravações Hikvision é mostrado em bruto, sem interpretação, e o leitor não foi conferido com gravações reais desse fabricante.
 - As listas de nomes de editores e conversores dos perfis são um ponto de partida e nunca serão completas; por isso cada perfil também mostra, como observação, o programa que o arquivo declara.
 - Os pesos da similaridade estrutural (60% estrutura, 40% campos) não foram validados com acervo real.
 - Em MP4/MOV, só as primeiras 300.000 amostras de um arquivo são detalhadas.

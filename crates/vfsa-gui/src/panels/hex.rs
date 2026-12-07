@@ -65,6 +65,66 @@ pub fn byte_na_coluna_hex(col: f32) -> Option<usize> {
     (0..16).find(|&i| col >= coluna_hex(i) as f32 && col < (coluna_hex(i) + 3) as f32)
 }
 
+/// Coluna do hex em que o ponteiro está: hex ou ASCII.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Coluna {
+    Hex,
+    Ascii,
+}
+
+/// Byte da linha sob o ponteiro, dadas as posições em caracteres a partir do
+/// início da área hex e da área ASCII (`None` se estiver fora das duas).
+pub fn byte_sob_ponteiro(col_hex: f32, col_asc: f32) -> Option<(Coluna, usize)> {
+    byte_na_coluna_hex(col_hex)
+        .map(|i| (Coluna::Hex, i))
+        .or_else(|| (col_asc >= 0.0 && col_asc < 16.0).then_some((Coluna::Ascii, col_asc as usize)))
+}
+
+/// Byte da linha para uma posição qualquer (também fora da coluna): durante o
+/// arrasto o ponteiro pode sair da área, e o byte mais próximo vale.
+pub fn byte_na_coluna_limitado(coluna: Coluna, col: f32) -> usize {
+    match coluna {
+        Coluna::Ascii => (col.max(0.0) as usize).min(15),
+        Coluna::Hex => (0..16).rev().find(|&i| col >= coluna_hex(i) as f32).unwrap_or(0),
+    }
+}
+
+/// Linha sob a altura `y_rel` (em pixels, a partir do topo da primeira linha
+/// visível; pode ser negativa), limitada ao arquivo.
+pub fn linha_do_ponto(y_rel: f32, topo: u64, total: u64) -> u64 {
+    let l = topo as i64 + (y_rel / ALTURA).floor() as i64;
+    l.clamp(0, total.saturating_sub(1) as i64) as u64
+}
+
+/// Offset do byte `idx` da linha, limitado ao último byte do arquivo.
+pub fn offset_do_byte(linha: u64, idx: usize, tamanho: u64) -> u64 {
+    (linha.saturating_mul(POR_LINHA) + idx as u64).min(tamanho.saturating_sub(1))
+}
+
+/// Intervalo de bytes entre a âncora e o byte atual (ambos inclusos).
+pub fn intervalo_arrasto(ancora: u64, atual: u64) -> Range<u64> {
+    ancora.min(atual)..ancora.max(atual) + 1
+}
+
+/// Shift+clique: estende a seleção atual até o byte clicado.
+pub fn estender_selecao(sel: &Range<u64>, off: u64) -> Range<u64> {
+    if off < sel.start {
+        off..sel.end
+    } else {
+        sel.start..off + 1
+    }
+}
+
+/// Linhas a rolar neste quadro quando o ponteiro está `excesso` pixels fora da
+/// área de bytes (negativo: acima). Mais longe, mais rápido; o sinal é o do excesso.
+pub fn rolagem_automatica(excesso: f32, dt: f32) -> f32 {
+    if excesso == 0.0 {
+        return 0.0;
+    }
+    let linhas_por_s = 6.0 + (excesso.abs() / ALTURA) * 10.0;
+    excesso.signum() * linhas_por_s.min(400.0) * dt.clamp(0.0, 0.1)
+}
+
 /// Número de dígitos da coluna de offset.
 pub fn digitos_offset(tamanho: u64) -> usize {
     let mut d = 8;
@@ -148,7 +208,7 @@ pub fn ui(ui: &mut Ui, st: &mut AppState) {
     let total = total_linhas(tamanho);
 
     let area = ui.available_rect_before_wrap();
-    let (rect, resp) = ui.allocate_exact_size(area.size().max(vec2(50.0, 50.0)), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(area.size().max(vec2(50.0, 50.0)), Sense::click_and_drag());
     let altura_cab = ALTURA + 4.0;
     let visiveis = (((rect.height() - altura_cab) / ALTURA).floor().max(1.0)) as u64;
     let maximo = max_topo(total, visiveis);
@@ -198,6 +258,69 @@ pub fn ui(ui: &mut Ui, st: &mut AppState) {
         );
     }
 
+    // Geometria das colunas.
+    let dig = digitos_offset(tamanho);
+    let x_off = rect.left() + 6.0;
+    let x_hex = x_off + (dig as f32 + 2.0) * cw;
+    let larg_hex = coluna_hex(15) as f32 + 2.0;
+    let x_ascii = x_hex + (larg_hex + 2.0) * cw;
+    let y_dados = rect.top() + altura_cab;
+    let x_max = rect.right() - LARGURA_BARRA;
+
+    // Byte sob um ponto (só dentro das colunas de bytes e do arquivo).
+    let byte_em = |p: egui::Pos2, topo: u64| -> Option<(Coluna, u64)> {
+        if p.y < y_dados || p.x >= x_max {
+            return None;
+        }
+        let linha = topo + ((p.y - y_dados) / ALTURA) as u64;
+        let (col, i) = byte_sob_ponteiro((p.x - x_hex) / cw, (p.x - x_ascii) / cw)?;
+        let off = linha * POR_LINHA + i as u64;
+        (off < tamanho).then_some((col, off))
+    };
+
+    // Arrastar: seleciona um intervalo arbitrário de bytes.
+    if resp.drag_started_by(egui::PointerButton::Primary) {
+        let origem = ui.input(|i| i.pointer.press_origin());
+        doc.hex_arrasto = origem.and_then(|p| byte_em(p, doc.hex_top)).map(|(c, o)| (o, c == Coluna::Ascii));
+    }
+    if let Some((ancora, ascii)) = doc.hex_arrasto {
+        if resp.dragged() {
+            if let Some(p) = ui.input(|i| i.pointer.latest_pos()) {
+                // Ponteiro acima ou abaixo da área de bytes: rola sozinho.
+                let base = y_dados + visiveis as f32 * ALTURA;
+                let excesso = if p.y < y_dados {
+                    p.y - y_dados
+                } else if p.y > base {
+                    p.y - base
+                } else {
+                    0.0
+                };
+                if excesso != 0.0 {
+                    doc.hex_frac += rolagem_automatica(excesso, ui.input(|i| i.stable_dt));
+                    let passos = doc.hex_frac.trunc();
+                    doc.hex_frac -= passos;
+                    doc.hex_top = (doc.hex_top as i64 + passos as i64).clamp(0, maximo as i64) as u64;
+                    ui.ctx().request_repaint();
+                }
+                let linha = linha_do_ponto(p.y - y_dados, doc.hex_top, total);
+                let (coluna, x0) = if ascii { (Coluna::Ascii, x_ascii) } else { (Coluna::Hex, x_hex) };
+                let atual = offset_do_byte(linha, byte_na_coluna_limitado(coluna, (p.x - x0) / cw), tamanho);
+                let r = intervalo_arrasto(ancora, atual);
+                if doc.selection.range.as_ref() != Some(&r) {
+                    doc.select_range(r, Panel::Hex, false);
+                }
+            }
+        } else if resp.drag_stopped() {
+            // Arrasto que não saiu do byte inicial vale como um clique.
+            doc.hex_arrasto = None;
+            if doc.selection.range == Some(ancora..ancora + 1) {
+                doc.select_offset(ancora, Panel::Hex);
+            }
+        } else if !ui.input(|i| i.pointer.primary_down()) {
+            doc.hex_arrasto = None;
+        }
+    }
+
     // Marcas de seleção.
     let sel = doc.selection.clone();
     let mut marcas = Marcas::default();
@@ -213,12 +336,6 @@ pub fn ui(ui: &mut Ui, st: &mut AppState) {
         marcas.forte = sel.range.clone();
     }
 
-    // Geometria das colunas.
-    let dig = digitos_offset(tamanho);
-    let x_off = rect.left() + 6.0;
-    let x_hex = x_off + (dig as f32 + 2.0) * cw;
-    let larg_hex = coluna_hex(15) as f32 + 2.0;
-    let x_ascii = x_hex + (larg_hex + 2.0) * cw;
     let pintor = ui.painter_at(Rect::from_min_max(rect.min, pos2(rect.right() - LARGURA_BARRA, rect.bottom())));
     let fraco = cor_fraca(ui);
     let texto = ui.visuals().text_color();
@@ -283,23 +400,12 @@ pub fn ui(ui: &mut Ui, st: &mut AppState) {
         pintor.text(pos2(x_ascii, cy), Align2::LEFT_CENTER, s_asc, fonte.clone(), texto);
     }
 
-    // Clique: seleciona o nó (e campo) mais profundos sob o byte.
+    // Clique simples: seleciona o nó (e campo) mais profundos sob o byte;
+    // Shift+clique estende a seleção atual até o byte.
     let mut clique: Option<u64> = None;
     if resp.clicked() {
-        if let Some(p) = resp.interact_pointer_pos() {
-            if p.y >= rect.top() + altura_cab && p.x < rect.right() - LARGURA_BARRA {
-                let linha = topo + ((p.y - rect.top() - altura_cab) / ALTURA) as u64;
-                let col_hex = (p.x - x_hex) / cw;
-                let col_asc = (p.x - x_ascii) / cw;
-                let idx = byte_na_coluna_hex(col_hex)
-                    .or_else(|| (col_asc >= 0.0 && col_asc < 16.0).then_some(col_asc as usize));
-                if let Some(i) = idx {
-                    let off = linha * POR_LINHA + i as u64;
-                    if off < tamanho {
-                        clique = Some(off);
-                    }
-                }
-            }
+        if let Some((_, off)) = resp.interact_pointer_pos().and_then(|p| byte_em(p, topo)) {
+            clique = Some(off);
         }
     }
     // Menu de contexto: anotar a seleção.
@@ -317,7 +423,11 @@ pub fn ui(ui: &mut Ui, st: &mut AppState) {
         }
     }
     if let Some(off) = clique {
-        doc.select_offset(off, Panel::Hex);
+        let estendida = ui.input(|i| i.modifiers.shift).then(|| sel.range.as_ref().map(|r| estender_selecao(r, off))).flatten();
+        match estendida {
+            Some(r) => doc.select_range(r, Panel::Hex, false),
+            None => doc.select_offset(off, Panel::Hex),
+        }
     }
 }
 
@@ -406,6 +516,59 @@ mod testes {
         assert!(anotado(4, &a));
         assert!(anotado(7, &a));
         assert!(!anotado(8, &a));
+    }
+
+    #[test]
+    fn byte_sob_o_ponteiro() {
+        assert_eq!(byte_sob_ponteiro(0.5, -3.0), Some((Coluna::Hex, 0)));
+        assert_eq!(byte_sob_ponteiro(24.0, 5.0), Some((Coluna::Ascii, 5)));
+        assert_eq!(byte_sob_ponteiro(24.0, 16.0), None);
+        assert_eq!(byte_sob_ponteiro(-1.0, -1.0), None);
+    }
+
+    #[test]
+    fn byte_limitado_durante_o_arrasto() {
+        assert_eq!(byte_na_coluna_limitado(Coluna::Hex, -5.0), 0);
+        assert_eq!(byte_na_coluna_limitado(Coluna::Hex, 3.0), 1);
+        assert_eq!(byte_na_coluna_limitado(Coluna::Hex, 24.0), 7); // espaço duplo: o byte à esquerda
+        assert_eq!(byte_na_coluna_limitado(Coluna::Hex, 25.0), 8);
+        assert_eq!(byte_na_coluna_limitado(Coluna::Hex, 500.0), 15);
+        assert_eq!(byte_na_coluna_limitado(Coluna::Ascii, -2.0), 0);
+        assert_eq!(byte_na_coluna_limitado(Coluna::Ascii, 7.9), 7);
+        assert_eq!(byte_na_coluna_limitado(Coluna::Ascii, 99.0), 15);
+    }
+
+    #[test]
+    fn linha_e_offset_do_ponto() {
+        assert_eq!(linha_do_ponto(0.0, 10, 100), 10);
+        assert_eq!(linha_do_ponto(ALTURA * 2.5, 10, 100), 12);
+        assert_eq!(linha_do_ponto(-1.0, 10, 100), 9); // acima da primeira linha
+        assert_eq!(linha_do_ponto(-1000.0, 10, 100), 0);
+        assert_eq!(linha_do_ponto(1e6, 10, 100), 99);
+        assert_eq!(linha_do_ponto(5.0, 0, 0), 0);
+        assert_eq!(offset_do_byte(2, 3, 1000), 35);
+        assert_eq!(offset_do_byte(1, 15, 20), 19); // limitado ao último byte
+        assert_eq!(offset_do_byte(0, 0, 0), 0);
+    }
+
+    #[test]
+    fn intervalos_de_arrasto_e_shift() {
+        assert_eq!(intervalo_arrasto(10, 10), 10..11);
+        assert_eq!(intervalo_arrasto(10, 20), 10..21);
+        assert_eq!(intervalo_arrasto(20, 10), 10..21);
+        assert_eq!(estender_selecao(&(10..14), 30), 10..31);
+        assert_eq!(estender_selecao(&(10..14), 12), 10..13);
+        assert_eq!(estender_selecao(&(10..14), 4), 4..14);
+    }
+
+    #[test]
+    fn rolagem_automatica_pelo_excesso() {
+        assert!(rolagem_automatica(5.0, 0.016) > 0.0);
+        assert!(rolagem_automatica(-5.0, 0.016) < 0.0);
+        assert_eq!(rolagem_automatica(0.0, 0.016), 0.0);
+        assert!(rolagem_automatica(200.0, 0.016) > rolagem_automatica(10.0, 0.016));
+        // Quadro longo demais não dá salto enorme.
+        assert!(rolagem_automatica(10.0, 5.0) <= rolagem_automatica(10.0, 0.1) + 1e-6);
     }
 
     #[test]

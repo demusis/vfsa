@@ -162,14 +162,20 @@ pub fn length_prefixed(data: &[u8], start: u64, end: u64, len_size: u64, codec: 
     out
 }
 
-/// Unidades separadas por códigos de início `00 00 01` (ou `00 00 00 01`).
+/// Unidades separadas por códigos de início `00 00 01` (ou `00 00 00 01`),
+/// até o limite por amostra.
 pub fn annex_b(data: &[u8], start: u64, end: u64, codec: Codec) -> Vec<Node> {
+    annex_b_ate(data, start, end, codec, MAX_POR_AMOSTRA)
+}
+
+/// Como `annex_b`, com o número máximo de unidades dado (fluxos inteiros).
+pub fn annex_b_ate(data: &[u8], start: u64, end: u64, codec: Codec, max: usize) -> Vec<Node> {
     let end = end.min(data.len() as u64) as usize;
     let d = &data[..end];
     // Posições logo após cada código de início.
     let mut inicios: Vec<(usize, usize)> = Vec::new(); // (início do código, início do corpo)
     let mut i = start as usize;
-    while i + 3 <= end && inicios.len() < MAX_POR_AMOSTRA {
+    while i + 3 <= end && inicios.len() < max {
         if d[i] == 0 && d[i + 1] == 0 && d[i + 2] == 1 {
             let codigo = if i > start as usize && d[i - 1] == 0 { i - 1 } else { i };
             inicios.push((codigo, i + 3));

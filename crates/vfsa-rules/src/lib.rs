@@ -247,6 +247,7 @@ pub fn embutidos() -> Vec<Perfil> {
         include_str!("../perfis/indicios-edicao-jpeg.yaml"),
         include_str!("../perfis/integridade-jpeg.yaml"),
         include_str!("../perfis/integridade-ts.yaml"),
+        include_str!("../perfis/integridade-ps.yaml"),
     ]
         .iter()
         .map(|t| Perfil::de_yaml(t).expect("perfil embutido inválido"))

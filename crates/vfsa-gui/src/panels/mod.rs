@@ -1,6 +1,7 @@
 //! Painéis acoplíveis. Cada módulo expõe `ui(ui, estado)`.
 
 pub mod anotacoes;
+pub mod comparar;
 pub mod explorador;
 pub mod grafico;
 pub mod estrutura;

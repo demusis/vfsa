@@ -6,7 +6,9 @@
 mod anotacoes_io;
 mod app;
 mod avaliacao;
+mod buscas;
 mod caso_ui;
+mod comparacao;
 mod document;
 mod grafico;
 mod panels;

@@ -1,0 +1,40 @@
+# Perfil embutido do VFSA. Formato descrito em indicios-edicao-isobmff.yaml.
+
+nome: Integridade e continuidade (MPEG-PS e gravações Hikvision)
+versao: "1.0"
+descricao: >
+  Verifica a sequência de unidades do Program Stream e a progressão do
+  relógio e dos tempos de apresentação. Vale para arquivos .mpg/.vob/.ps e
+  para gravações Hikvision (Program Stream com cabeçalho IMKH).
+aplica_a: [MPEG-PS]
+
+regras:
+  - nome: Unidade final truncada
+    descricao: Uma unidade incompleta no fim indica gravação, exportação ou cópia interrompida.
+    sem_diagnostico: [PS-UNIDADE-TRUNCADA]
+
+  - nome: Dados fora das unidades do fluxo
+    descricao: Bytes que não pertencem a nenhuma unidade podem ser restos de trechos removidos ou sobrescritos, ou conteúdo inserido.
+    sem_diagnostico: [PS-DADOS-NAO-RECONHECIDOS]
+
+  - nome: Regressão do relógio do fluxo (SCR)
+    descricao: O relógio deve avançar continuamente. Retrocesso indica trechos de momentos diferentes reunidos no mesmo arquivo.
+    nivel: aviso
+    se_passa: O relógio do fluxo avança continuamente.
+    sem_diagnostico: [PS-SCR-REGRIDE]
+
+  - nome: Regressão dos tempos de apresentação
+    descricao: Dentro de cada fluxo de vídeo ou áudio, o tempo de cada unidade deve ser maior que o da anterior.
+    nivel: aviso
+    se_passa: Os tempos crescem em todos os fluxos.
+    sem_diagnostico: [PS-TEMPO-REGRIDE]
+
+  - nome: Saltos nos tempos de apresentação
+    descricao: Salto de mais de 10 segundos entre unidades consecutivas de um fluxo. É normal em gravação por detecção de movimento ou por agenda.
+    nivel: info
+    se_passa: Não há saltos de tempo dentro dos fluxos.
+    sem_diagnostico: [PS-SALTO-TEMPORAL]
+
+  - nome: Presença de pacotes
+    no: pack
+    operador: existe

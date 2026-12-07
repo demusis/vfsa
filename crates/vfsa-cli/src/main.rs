@@ -16,6 +16,7 @@ Uso:
   vfsa assinatura criar <nome> <arquivos de referência>... [--descricao <texto>] [--substituir]
   vfsa assinatura listar
   vfsa relatorio --caso <pasta> --saida <arquivo.html> [--pdf] [--so-achados]
+  vfsa comparar <arquivo A> <arquivo B> [--json]
 
   dump          Mostra a árvore estrutural do arquivo, com offsets e campos.
     --json        Saída em JSON (árvore completa e diagnósticos).
@@ -44,6 +45,10 @@ Uso:
     --pdf         Também grava um PDF ao lado do HTML (usa o Microsoft Edge).
     --so-achados  Omite as regras que passaram.
 
+  comparar      Compara a estrutura de dois arquivos: nós presentes só em um
+                deles e campos com valores diferentes. Código de saída 1 se
+                houver diferenças.
+
   assinatura    Referências de origem: arquivos de origem conhecida (um
                 equipamento, um aplicativo) com os quais o lote compara a
                 estrutura de cada arquivo analisado.
@@ -62,6 +67,7 @@ fn main() -> ExitCode {
         Some((cmd, resto)) if cmd == "lote" => lote::lote(resto),
         Some((cmd, resto)) if cmd == "assinatura" => lote::assinatura(resto),
         Some((cmd, resto)) if cmd == "relatorio" => lote::relatorio(resto),
+        Some((cmd, resto)) if cmd == "comparar" => lote::comparar(resto),
         Some((cmd, _)) if !matches!(cmd.as_str(), "--help" | "-h" | "ajuda") => uso(&format!("Comando desconhecido: {cmd}")),
         _ => {
             println!("{USO}");

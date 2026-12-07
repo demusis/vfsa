@@ -4,6 +4,7 @@
 
 pub mod dahua;
 pub mod ebml;
+pub mod elementar;
 mod ebml_schema;
 pub mod facts;
 pub mod isobmff;
@@ -12,6 +13,7 @@ pub mod model;
 pub mod mp3;
 pub mod nal;
 pub mod ogg;
+pub mod ps;
 pub mod reader;
 pub mod riff;
 pub mod source;
@@ -45,18 +47,28 @@ pub fn parse(data: &[u8]) -> ParsedFile {
     if ts::detect(data) {
         return ts::parse(data);
     }
+    if ps::detect(data) {
+        return ps::parse(data);
+    }
+    if elementar::detect(data) {
+        return elementar::parse(data);
+    }
     if mp3::detect(data) {
         return mp3::parse(data);
     }
+    // Formato sem leitor: tenta localizar vídeo embutido e, se não houver,
+    // ao menos diz o que o arquivo é quando a assinatura inicial é conhecida.
+    if let Some(f) = elementar::embutido(data) {
+        return f;
+    }
+    let (code, message) = match elementar::assinatura(data) {
+        Some(nome) => ("FORMATO-IDENTIFICADO", format!("Pela assinatura inicial, o arquivo é: {nome}. O VFSA não tem leitor estrutural para esse formato.")),
+        None => ("FORMATO-NAO-RECONHECIDO", "Nenhum leitor estrutural reconheceu o início do arquivo.".to_string()),
+    };
     ParsedFile {
         format: "desconhecido".into(),
         size: data.len() as u64,
         root: Vec::new(),
-        diagnostics: vec![Diagnostic {
-            severity: Severity::Info,
-            code: "FORMATO-NAO-RECONHECIDO".into(),
-            message: "Nenhum parser estrutural reconheceu o início do arquivo.".into(),
-            offset: 0,
-        }],
+        diagnostics: vec![Diagnostic { severity: Severity::Info, code: code.into(), message, offset: 0 }],
     }
 }
