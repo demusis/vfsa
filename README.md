@@ -1,0 +1,152 @@
+# VFSA — analisador forense de estrutura de arquivos de mídia
+
+O VFSA mostra a estrutura interna de arquivos de vídeo, áudio e imagem, byte a byte, e aplica perfis de verificação que apontam defeitos de integridade e indícios de edição ou reprocessamento. É voltado ao perito criminal: trabalha em lote, registra hashes e auditoria, e gera laudo.
+
+A ideia de verificar arquivos por políticas vem do [MediaConch](https://github.com/MediaArea/MediaConch_SourceCode); a disposição da interface, em painéis sincronizados, é inspirada no Elecard Stream Analyzer.
+
+> **Versão de teste.** Os perfis de indícios foram calibrados só com arquivos gerados pelo FFmpeg, e o leitor de DAV e a leitura de Exif só foram testados com arquivos sintéticos. Nada disso foi validado ainda com material real de câmeras, celulares e gravadores. Um indício apontado pelo programa é um ponto a examinar, não uma conclusão, e a ausência de indícios não demonstra que um arquivo é original.
+
+## O que ele faz
+
+- **Estrutura detalhada:** árvore de nós (caixas, chunks, páginas, elementos, pacotes, quadros) com o offset e o tamanho de cada nó e de cada campo.
+- **Painéis sincronizados:** Explorador, Estrutura, Propriedades, Hex, Perfis, MediaInfo, Gráficos, Mensagens e Anotações. Selecionar em um painel leva os outros ao mesmo ponto do arquivo.
+- **Perfis de verificação:** regras em YAML avaliadas sobre a estrutura e sobre os metadados do MediaInfo. Cada regra termina em *Sem achado*, *Observação*, *Indício*, *Falha* ou *Não avaliada*, com o valor encontrado e o offset.
+- **Lote e caso:** análise de pastas inteiras em paralelo, gravada em um caso (SQLite) com log de auditoria; tabela comparativa exportável em CSV.
+- **Hashes:** SHA-512, SHA-256 e MD5 de cada arquivo.
+- **Assinaturas de origem:** comparação da estrutura de um arquivo com a de arquivos de origem conhecida. É uma medida de proximidade, não uma identificação.
+- **Gráficos:** evolução de uma grandeza (tempo, número do quadro, tamanho) ao longo do arquivo, para evidenciar saltos e regressões.
+- **Anotações:** marcação de trechos com observação do perito, gravadas no caso ou em arquivo.
+- **Laudo:** relatório em HTML pronto para A4, com PDF opcional.
+
+Os arquivos analisados são sempre abertos somente para leitura. O programa não grava nada na pasta da evidência por conta própria.
+
+## Formatos com leitura estrutural
+
+| Formato | Extensões | O que é detalhado |
+|---|---|---|
+| ISO-BMFF / QuickTime | `.mp4` `.mov` `.3gp` `.m4a` | Caixas e campos; amostras dentro do `mdat`, inclusive em arquivos fragmentados; unidades NAL de H.264/H.265 |
+| RIFF | `.wav` `.avi` | Chunks, formato de áudio, cabeçalhos AVI, lista INFO, Broadcast Wave, RF64 |
+| Ogg | `.ogg` `.opus` `.oga` | Páginas com CRC conferido, identificação do codec, comentários |
+| Matroska | `.mkv` `.mka` `.webm` | Elementos conforme o esquema Matroska, CRC-32, unidades NAL dos blocos de vídeo |
+| MPEG-TS | `.ts` `.m2ts` `.mts` | Tabelas PAT/PMT/SDT, início de cada unidade PES com PTS/DTS; todos os pacotes são conferidos |
+| MP3 | `.mp3` `.mp2` | Etiquetas ID3, quadros, cabeçalho Xing/Info/LAME |
+| JPEG | `.jpg` `.jpeg` | Segmentos, tabelas de quantização, Exif, XMP |
+| DAV (Dahua) | `.dav` | Quadros com canal, número, data/hora do gravador; unidades NAL |
+
+Para os demais formatos ficam disponíveis o painel Hex e os metadados do MediaInfo.
+
+## Instalação
+
+Baixe o instalador na página de [Releases](https://github.com/demusis/vfsa/releases) e confira o SHA-256 ou o SHA-512 informado nas notas.
+
+- Windows 11, 64 bits.
+- Instala para o usuário atual, sem exigir administrador.
+- O instalador não é assinado digitalmente; o Windows pode exibir o aviso do SmartScreen.
+- A MediaInfoLib oficial é instalada junto e é carregada apenas da pasta do programa.
+
+## Uso
+
+### Interface gráfica
+
+Abra o VFSA e use **Abrir arquivo…**, ou arraste arquivos para a janela. Os menus principais:
+
+- **Arquivo:** abrir, salvar e carregar anotações.
+- **Perfis:** ativar perfis embutidos e carregar perfis próprios (`.yaml`) ou políticas do MediaConch (`.xml`).
+- **Caso:** criar ou abrir um caso, ver a auditoria, gerar o relatório. Com um caso aberto, a aba **Lote** recebe arquivos e pastas.
+- **Assinaturas:** criar referências de origem a partir de arquivos conhecidos.
+
+A busca da barra superior procura por nome de nó, valor de campo, texto nos bytes ou bytes em hexadecimal.
+
+### Linha de comando
+
+```
+vfsa dump <arquivo> [--json] [--sem-campos]
+vfsa verificar <arquivo>... [--perfil <arquivo>]... [--json] [--so-achados]
+vfsa perfis
+vfsa lote <arquivos e pastas>... --caso <pasta> [--recursivo] [--csv <arquivo>]
+vfsa assinatura criar <nome> <arquivos de referência>...
+vfsa assinatura listar
+vfsa relatorio --caso <pasta> --saida <arquivo.html> [--pdf] [--so-achados]
+```
+
+`vfsa` sem argumentos mostra a ajuda completa. O PDF do relatório é gerado pelo Microsoft Edge em modo sem janela.
+
+## Perfis de verificação
+
+O programa traz 14 perfis embutidos, em `crates/vfsa-rules/perfis/`: um de integridade para cada formato e um de indícios de edição para os formatos que registram o programa de gravação.
+
+Um perfil é um arquivo YAML. Exemplo de regra:
+
+```yaml
+- nome: Listas de edição com mais de um segmento
+  descricao: Listas de edição com vários segmentos indicam cortes ou reordenação aplicados sem recodificar.
+  nivel: aviso
+  se_passa: Nenhuma trilha tem lista de edição com mais de um segmento.
+  se_falha: Ao menos uma trilha tem lista de edição com mais de um segmento.
+  campo: "moov/trak/edts/elst@entry_count"
+  operador: menor_igual
+  valor: 1
+```
+
+O cabeçalho de `indicios-edicao-isobmff.yaml` descreve o formato completo: alvos (`campo`, `no`, `mediainfo`), operadores, `ordem`, `sem_diagnostico`, grupos `e`/`ou` e os curingas de caminho.
+
+Diferenças em relação às políticas do MediaConch: uma regra que não pode ser avaliada fica como *Não avaliada*, com o motivo, em vez de passar ou falhar; as comparações são tipadas; e um perfil inválido é recusado ao carregar, com o nome da regra e a causa.
+
+## Compilação
+
+Requisitos:
+
+- Rust (toolchain estável, testado com `x86_64-pc-windows-gnu`).
+- Um compilador C no `PATH` (por exemplo o `gcc` do WinLibs), exigido pelo SQLite embutido.
+- Inno Setup 6, apenas para gerar o instalador.
+
+```
+cargo build --release --workspace
+cargo test --workspace
+```
+
+Para a MediaInfoLib ser encontrada, `MediaInfo.dll` precisa estar na pasta do executável; em compilações de desenvolvimento, a cópia em `third_party/mediainfo/` é usada automaticamente.
+
+O instalador é gerado por:
+
+```
+powershell -ExecutionPolicy Bypass -File installer\build.ps1
+```
+
+O script compila, confere o SHA-256 da DLL do MediaInfo e grava o instalador em `dist\`.
+
+## Organização do código
+
+| Pasta | Conteúdo |
+|---|---|
+| `crates/vfsa-core` | Modelo de dados e leitores estruturais |
+| `crates/vfsa-mediainfo` | Ligação com a MediaInfoLib |
+| `crates/vfsa-rules` | Motor de regras, perfis embutidos, importador de políticas do MediaConch |
+| `crates/vfsa-batch` | Lote, caso, hashes, assinaturas de origem |
+| `crates/vfsa-report` | Relatório HTML/PDF |
+| `crates/vfsa-cli` | Linha de comando |
+| `crates/vfsa-gui` | Interface gráfica (egui) |
+| `installer` | Script do Inno Setup e geração do instalador |
+| `third_party` | MediaInfoLib e esquema Matroska, com origem e licença |
+
+## Limitações conhecidas
+
+- O formato DAV é proprietário; a leitura segue a interpretação conhecida por engenharia reversa e ainda não foi conferida com arquivos reais.
+- As listas de nomes de editores e conversores dos perfis são um ponto de partida e nunca serão completas; por isso cada perfil também mostra, como observação, o programa que o arquivo declara.
+- Os pesos da similaridade estrutural (60% estrutura, 40% campos) não foram validados com acervo real.
+- Em MP4/MOV, só as primeiras 300.000 amostras de um arquivo são detalhadas.
+- Em MPEG-TS, só aparecem as unidades NAL que começam no primeiro pacote de cada quadro.
+- Em H.265, o tipo de fatia (I/P/B) não é identificado.
+- O esquema Matroska usado é anterior a alguns elementos recentes, que aparecem como desconhecidos.
+
+## Licença e créditos
+
+O VFSA é distribuído sob a licença MIT (ver `LICENSE`).
+
+Componentes de terceiros, cada um sob a sua licença (lista completa em `THIRD_PARTY.md`):
+
+- **MediaInfoLib**, de MediaArea.net SARL, BSD-2-Clause, distribuída sem modificação.
+- **MediaConch**, de MediaArea.net SARL, BSD-2-Clause: o esquema Matroska, de onde é gerada a tabela de elementos, e o formato das políticas XML que o VFSA importa.
+- Bibliotecas Rust, entre elas egui/eframe, egui_dock, egui_plot, rusqlite e minijinja.
+
+A abordagem de assinaturas estruturais segue a literatura de análise de contêineres de vídeo, em especial Gloe et al. (2014), Iuliani et al. (2019) e Yang et al. (2020).
