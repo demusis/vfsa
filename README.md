@@ -4,7 +4,7 @@ O VFSA mostra a estrutura interna de arquivos de vídeo, áudio e imagem, byte a
 
 A ideia de verificar arquivos por políticas vem do [MediaConch](https://github.com/MediaArea/MediaConch_SourceCode); a disposição da interface, em painéis sincronizados, é inspirada no Elecard Stream Analyzer.
 
-> **Versão de teste.** Os perfis de indícios foram calibrados só com arquivos gerados pelo FFmpeg, e o leitor de DAV e a leitura de Exif só foram testados com arquivos sintéticos. Nada disso foi validado ainda com material real de câmeras, celulares e gravadores. Um indício apontado pelo programa é um ponto a examinar, não uma conclusão, e a ausência de indícios não demonstra que um arquivo é original.
+> **Versão de teste.** Os leitores e os perfis foram conferidos com um conjunto pequeno de arquivos reais de acervos públicos (dois DAV, 35 fotos com Exif de 20 câmeras e nove originais de câmeras e celulares) e com arquivos gerados pelo FFmpeg. Isso é pouco: aparelhos recentes e programas de edição específicos ainda não foram testados, e o leitor de gravações Hikvision nunca viu um arquivo real. Um indício apontado pelo programa é um ponto a examinar, não uma conclusão, e a ausência de indícios não demonstra que um arquivo é original.
 
 ## O que ele faz
 
@@ -135,7 +135,7 @@ O script compila, confere o SHA-256 da DLL do MediaInfo e grava o instalador em 
 
 ## Limitações conhecidas
 
-- O formato DAV é proprietário; a leitura segue a interpretação conhecida por engenharia reversa e ainda não foi conferida com arquivos reais.
+- O formato DAV é proprietário; a leitura segue a interpretação conhecida por engenharia reversa. Foi conferida com dois arquivos reais; variantes de outros modelos de gravador podem diferir.
 - O cabeçalho `IMKH` das gravações Hikvision é mostrado em bruto, sem interpretação, e o leitor não foi conferido com gravações reais desse fabricante.
 - As listas de nomes de editores e conversores dos perfis são um ponto de partida e nunca serão completas; por isso cada perfil também mostra, como observação, o programa que o arquivo declara.
 - Os pesos da similaridade estrutural (60% estrutura, 40% campos) não foram validados com acervo real.

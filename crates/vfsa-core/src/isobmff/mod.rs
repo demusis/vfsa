@@ -25,7 +25,7 @@ pub fn detect(data: &[u8]) -> bool {
 }
 
 pub fn parse(data: &[u8]) -> ParsedFile {
-    let mut p = Parser { data, diags: Vec::new(), handler: String::new() };
+    let mut p = Parser { data, diags: Vec::new(), handler: String::new(), keys: Vec::new() };
     let mut root = p.walk(0, data.len() as u64, "", 0);
     amostras::inserir(data, &mut root, &mut p.diags);
     let mut file = ParsedFile {
@@ -49,6 +49,9 @@ struct Parser<'a> {
     diags: Vec<Diagnostic>,
     /// `handler_type` do `mdia/hdlr` mais recente; decide como ler o `stsd`.
     handler: String,
+    /// Nomes da caixa `keys` mais recente (metadados QuickTime); os itens do
+    /// `ilst` seguinte os referenciam por índice, a partir de 1.
+    keys: Vec<String>,
 }
 
 impl<'a> Parser<'a> {
@@ -67,12 +70,19 @@ impl<'a> Parser<'a> {
         while pos < end {
             let left = end - pos;
             let slice = &self.data[pos as usize..end as usize];
-            if left < 8 || !is_type(&slice[4..8]) {
+            // No ilst de metadados QuickTime o "tipo" do item é o índice da chave.
+            let item_por_indice = parent == "ilst" && !self.keys.is_empty() && !is_type(&slice.get(4..8).unwrap_or(&[0xFF]));
+            if left < 8 || !(is_type(&slice[4..8]) || item_por_indice) {
                 self.residue(pos, slice, depth);
                 break;
             }
             let typ: [u8; 4] = slice[4..8].try_into().unwrap();
-            let name = fourcc_str(&typ);
+            let name = if item_por_indice {
+                let i = u32::from_be_bytes(typ) as usize;
+                self.keys.get(i.wrapping_sub(1)).cloned().unwrap_or_else(|| format!("item[{i}]"))
+            } else {
+                fourcc_str(&typ)
+            };
             let size32 = u32::from_be_bytes(slice[0..4].try_into().unwrap()) as u64;
             let (mut size, hdr) = match size32 {
                 1 => {
@@ -181,6 +191,21 @@ impl<'a> Parser<'a> {
                     node.children = self.walk(cur.pos, end, &name, depth);
                 }
             }
+            b"keys" => {
+                if self.fields(node, &mut cur, &mut st, tables::spec(b"stts").unwrap()) {
+                    self.keys.clear();
+                    while let (Some(size), Some(ns)) = (cur.uint_be(4), cur.take(4)) {
+                        let off = cur.pos;
+                        let Some(v) = cur.take(size.saturating_sub(8)) else { break };
+                        let nome = String::from_utf8_lossy(v).into_owned();
+                        node.fields.push(field(format!("key[{}]", self.keys.len() + 1), Value::Text(nome.clone()), off, v.len() as u64, Some(fourcc_str(ns))));
+                        self.keys.push(nome);
+                        if self.keys.len() >= 1024 {
+                            break;
+                        }
+                    }
+                }
+            }
             b"elst" => {
                 if self.fields(node, &mut cur, &mut st, tables::spec(typ).unwrap()) {
                     self.elst(node, &mut cur, &st);
@@ -203,6 +228,9 @@ impl<'a> Parser<'a> {
                     if typ == b"hdlr" && parent == "mdia" {
                         self.handler = node.field("handler_type").map(|f| f.value.to_string()).unwrap_or_default();
                     }
+                } else if parent == "udta" {
+                    // Átomos próprios de fabricantes (Canon: manu, modl…): mostra o conteúdo.
+                    self.fields(node, &mut cur, &mut st, &[("content", F::RestAuto)]);
                 }
             }
         }

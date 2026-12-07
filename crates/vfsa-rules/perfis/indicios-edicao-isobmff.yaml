@@ -26,7 +26,7 @@
 #   Grupos: nome, grupo (e | ou) e itens.
 
 nome: Indícios de edição ou reprocessamento (MP4/MOV/3GP)
-versao: "1.3"
+versao: "1.5"
 descricao: >
   Traços de container que costumam aparecer quando um arquivo foi regravado
   por software (edição, corte, conversão, remuxagem).
@@ -34,12 +34,12 @@ aplica_a: [ISO-BMFF]
 
 regras:
   - nome: Editor ou conversor conhecido nos metadados de usuário
-    descricao: Examina os textos de moov/udta (©too, ©swr, ©enc e metadados iTunes), onde os programas registram o próprio nome.
+    descricao: Examina os textos de metadados dentro de moov (©too, ©swr, ©enc, metadados iTunes e metadados QuickTime), onde os programas registram o próprio nome.
     nivel: aviso
     se_passa: Nenhum nome de editor ou conversor conhecido nesses textos.
     se_falha: O arquivo traz, nos metadados, o nome de um editor, cortador ou conversor conhecido.
     criterio: O texto não deve começar nem conter palavra iniciada pelo nome de nenhum dos 71 editores, cortadores e conversores da lista deste perfil.
-    campo: "moov/udta/**@value"
+    campo: "moov/**@value"
     operador: nao_regex
     valor: &editores "(?i)\\b(?:lavf|lavc|ffmpeg|libav|handbrake|adobe|premiere|after effects|media encoder|final cut|imovie|compressor|davinci|resolve|capcut|filmora|wondershare|vegas|avidemux|kinemaster|inshot|shotcut|openshot|kdenlive|lightworks|movavi|camtasia|bandicut|bandicam|virtualdub|avisynth|losslesscut|mp4box|gpac|bento4|l-smash|mkvmerge|mkvtoolnix|makemkv|vlc|powerdirector|cyberlink|pinnacle|corel|videostudio|clipchamp|movie maker|videopad|freemake|format ?factory|any video converter|xmedia|mediacoder|staxrip|megui|tmpgenc|vidcoder|shutter encoder|xilisoft|avs video|video ?proc|hitfilm|edius|avid|vsdc|splice|youcut|vivavideo|powerdirector|quik|video ?editor)"
 
@@ -49,10 +49,10 @@ regras:
       programa, porque nenhuma lista de nomes é completa. Câmeras e celulares
       raramente preenchem esses campos; editores e conversores quase sempre.
     nivel: info
-    se_passa: O arquivo não declara nenhum programa nos metadados de usuário.
-    se_falha: O arquivo declara os textos abaixo nos metadados de usuário; avalie se indicam um programa de edição.
-    criterio: Não deve haver texto em moov/udta.
-    campo: "moov/udta/**@value"
+    se_passa: O arquivo não traz textos de metadados.
+    se_falha: O arquivo traz os textos de metadados abaixo (programa, fabricante, modelo, datas); avalie se são compatíveis com a origem alegada.
+    criterio: Campo informativo; é sempre mostrado quando existe.
+    campo: "moov/**@value"
     operador: nao_existe
 
   - nome: Editor ou conversor conhecido no nome do compressor de vídeo
@@ -86,9 +86,10 @@ regras:
 
   - nome: Posição do índice (moov) em relação aos dados (mdat)
     descricao: >
-      Gravadores normalmente escrevem mdat e só depois moov. O moov no início
-      ("fast start") é típico de arquivos reprocessados para transmissão, mas
-      alguns aparelhos e aplicativos também gravam assim.
+      Muitos gravadores escrevem mdat e só depois moov, e o moov no início
+      ("fast start") é comum em arquivos reprocessados para transmissão. Mas
+      há câmeras (Canon, por exemplo) e celulares Android que gravam o moov
+      no início por conta própria; sozinho, este traço pesa pouco.
     nivel: info
     se_passa: Os dados de mídia vêm antes do índice, como na maioria das gravações diretas.
     se_falha: O índice (moov) vem antes dos dados de mídia (mdat), disposição conhecida como "fast start".

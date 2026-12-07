@@ -1,7 +1,7 @@
 # Perfil embutido do VFSA. Formato descrito em indicios-edicao-isobmff.yaml.
 
 nome: Integridade estrutural (MP4/MOV/3GP)
-versao: "1.2"
+versao: "1.3"
 descricao: Verifica se o container está completo e bem formado.
 aplica_a: [ISO-BMFF]
 
@@ -28,6 +28,10 @@ regras:
     sem_diagnostico: [ISO-TABELAS-INCOERENTES]
 
   - nome: Presença da caixa ftyp
+    descricao: A caixa ftyp identifica o tipo do arquivo. Arquivos QuickTime antigos (câmeras dos anos 2000) não a têm; em arquivos recentes, a ausência é anormal.
+    nivel: info
+    se_passa: O arquivo começa pela caixa ftyp.
+    se_falha: O arquivo não tem a caixa ftyp.
     no: ftyp
     operador: existe
 

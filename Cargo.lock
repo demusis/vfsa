@@ -2544,7 +2544,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vfsa-batch"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "md-5",
  "rayon",
@@ -2559,7 +2559,7 @@ dependencies = [
 
 [[package]]
 name = "vfsa-cli"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -2572,7 +2572,7 @@ dependencies = [
 
 [[package]]
 name = "vfsa-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "memmap2",
  "serde",
@@ -2581,7 +2581,7 @@ dependencies = [
 
 [[package]]
 name = "vfsa-gui"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "eframe",
  "egui_dock",
@@ -2600,7 +2600,7 @@ dependencies = [
 
 [[package]]
 name = "vfsa-mediainfo"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "libloading",
  "roxmltree",
@@ -2609,7 +2609,7 @@ dependencies = [
 
 [[package]]
 name = "vfsa-report"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "minijinja",
  "serde",
@@ -2620,7 +2620,7 @@ dependencies = [
 
 [[package]]
 name = "vfsa-rules"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "regex",
  "roxmltree",

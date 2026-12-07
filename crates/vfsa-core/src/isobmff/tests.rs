@@ -302,3 +302,53 @@ fn indice_que_nao_corresponde_aos_dados() {
         let _ = parse(&data[..n]);
     }
 }
+
+#[test]
+fn metadados_quicktime_por_chave() {
+    // Como nos arquivos do iPhone: meta sem versão, keys e ilst com itens numerados.
+    let chave = |k: &[u8]| cat(&[&((k.len() + 8) as u32).to_be_bytes(), b"mdta", k]);
+    let keys = bx(b"keys", &cat(&[&[0; 4], &2u32.to_be_bytes(), &chave(b"com.apple.quicktime.make"), &chave(b"com.apple.quicktime.model")]));
+    let item = |i: u32, v: &[u8]| bx(&i.to_be_bytes(), &bx(b"data", &cat(&[&[0, 0, 0, 1, 0, 0, 0, 0], v])));
+    let ilst = bx(b"ilst", &cat(&[&item(1, b"Apple"), &item(2, b"iPhone 6")]));
+    let hdlr = bx(b"hdlr", &cat(&[&[0; 8], b"mdta", &[0; 13]]));
+    let file = cat(&[&bx(b"ftyp", b"qt  \0\0\0\0"), &bx(b"moov", &bx(b"meta", &cat(&[&hdlr, &keys, &ilst])))]);
+    let f = parse(&file);
+    assert_eq!(f.diagnostics, vec![]);
+    assert_eq!(text(f.find("moov/meta/keys").unwrap(), "key[2]"), "com.apple.quicktime.model");
+    assert_eq!(text(f.find("moov/meta/ilst/com.apple.quicktime.make/data").unwrap(), "value"), "Apple");
+    assert_eq!(text(f.find("moov/meta/ilst/com.apple.quicktime.model/data").unwrap(), "value"), "iPhone 6");
+}
+
+#[test]
+fn audio_pcm_vira_um_no_por_bloco() {
+    // Como nos .MOV de câmeras: stsz com tamanho 1 por amostra; o tamanho real
+    // (2 canais x 16 bits = 4 bytes) vem da descrição da amostra.
+    let u = |v: u32| v.to_be_bytes().to_vec();
+    let ftyp = bx(b"ftyp", b"qt  \0\0\0\0");
+    let mdat = bx(b"mdat", &vec![7u8; 4000]);
+    let base = (ftyp.len() + 8) as u32;
+    let mut md = vec![0u8; 24];
+    md[12..16].copy_from_slice(&u(48000));
+    let hdlr = cat(&[&[0; 8], b"soun", &[0; 12], b"S\0"]);
+    let mut ae = vec![0u8; 28];
+    ae[7] = 1;
+    ae[17] = 2; // channelcount
+    ae[19] = 16; // samplesize
+    let stbl = bx(
+        b"stbl",
+        &cat(&[
+            &bx(b"stsd", &cat(&[&[0, 0, 0, 0, 0, 0, 0, 1], &bx(b"sowt", &ae)])),
+            &bx(b"stts", &cat(&[&u(0), &u(1), &u(1000), &u(1)])),
+            &bx(b"stsc", &cat(&[&u(0), &u(1), &u(1), &u(500), &u(1)])),
+            &bx(b"stsz", &cat(&[&u(0), &u(1), &u(1000)])),
+            &bx(b"stco", &cat(&[&u(0), &u(2), &u(base), &u(base + 2000)])),
+        ]),
+    );
+    let mdia = bx(b"mdia", &cat(&[&bx(b"mdhd", &md), &bx(b"hdlr", &hdlr), &bx(b"minf", &stbl)]));
+    let moov = bx(b"moov", &cat(&[&mvhd(), &bx(b"trak", &cat(&[&bx(b"tkhd", &[0; 84]), &mdia]))]));
+    let f = parse(&cat(&[&ftyp, &mdat, &moov]));
+    assert_eq!(f.diagnostics, vec![]);
+    let blocos = &f.find("mdat").unwrap().children;
+    assert_eq!(blocos.iter().map(|n| (n.name.as_str(), n.offset, n.size)).collect::<Vec<_>>(), [("audio", base as u64, 2000), ("audio", base as u64 + 2000, 2000)]);
+    assert_eq!(text(&blocos[1], "dts"), "500");
+}

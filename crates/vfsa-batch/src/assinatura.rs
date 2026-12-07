@@ -60,6 +60,10 @@ fn campo_de_identidade(formato: &str, no: &str, caminho: &str, campo: &str) -> b
             "avcC" => matches!(campo, "AVCProfileIndication" | "AVCLevelIndication"),
             "colr" | "pasp" => true,
             _ if matches!(campo, "compressorname" | "vendor") => true,
+            // Fabricante e modelo: átomos próprios (Canon) e metadados QuickTime (Apple).
+            "manu" | "modl" => campo == "content",
+            "data" if caminho.contains("quicktime.make") || caminho.contains("quicktime.model") => campo == "value",
+            "keys" => campo.starts_with("key["),
             _ => campo == "value" && ["©too", "©swr", "©enc", "©mak", "©mod"].iter().any(|t| caminho.contains(t)),
         },
         "RIFF" => match no {

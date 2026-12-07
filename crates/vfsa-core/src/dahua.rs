@@ -152,8 +152,10 @@ pub fn parse(data: &[u8]) -> ParsedFile {
             // Não é um quadro válido aqui: procura o próximo.
             let next = rest.windows(4).skip(1).position(|w| w == b"DHAV").map(|i| pos + 1 + i as u64);
             let n = next.unwrap_or(len) - pos;
-            if rest.iter().take(n as usize).all(|b| *b == 0) {
-                diags.push(Diagnostic { severity: Severity::Info, code: "DAV-PREENCHIMENTO-ZEROS".into(), message: format!("{n} bytes zerados fora dos quadros."), offset: pos });
+            let trecho = &rest[..n as usize];
+            // Gravadores completam o arquivo até um múltiplo do bloco com zeros ou 0xFF.
+            if trecho.iter().all(|b| *b == 0) || trecho.iter().all(|b| *b == 0xFF) {
+                diags.push(Diagnostic { severity: Severity::Info, code: "DAV-PREENCHIMENTO".into(), message: format!("{n} bytes de preenchimento (zeros ou 0xFF) fora dos quadros."), offset: pos });
             } else {
                 estranhos.add(pos, || match next {
                     Some(_) => format!("{n} bytes entre quadros não pertencem a nenhum quadro DHAV."),
@@ -406,6 +408,14 @@ mod tests {
         let f = crate::parse(&dados[..dados.len() - 10]);
         assert_eq!(codigos(&f), ["DAV-QUADRO-TRUNCADO"]);
         assert_eq!(f.root.len(), 30);
+    }
+
+    #[test]
+    fn preenchimento_no_fim_nao_e_dado_estranho() {
+        // Como nos arquivos reais: o gravador completa o arquivo com 0xFF até o bloco.
+        let f = crate::parse(&[gravacao(3), vec![0xFF; 100]].concat());
+        assert_eq!(f.diagnostics.iter().map(|d| (d.code.as_str(), d.severity)).collect::<Vec<_>>(), [("DAV-PREENCHIMENTO", Severity::Info)]);
+        assert_eq!(f.root.len(), 3);
     }
 
     #[test]

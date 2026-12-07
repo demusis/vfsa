@@ -386,7 +386,8 @@ fn resolve(alvo: &Alvo, doc: &Documento) -> Result<Vec<Obs>, String> {
             .flat_map(|n| {
                 n.fields.iter().filter(|f| f.name == *campo).map(move |f| {
                     let dado = dado_de_valor(&f.value);
-                    Obs { rotulo: format!("\"{}\" em {}@{}", dado.texto, n.path, f.name), dado, offset: Some(f.offset), tamanho: Some(f.size) }
+                    let nota = f.note.as_deref().map(|n| format!(" ({n})")).unwrap_or_default();
+                    Obs { rotulo: format!("\"{}\"{nota} em {}@{}", dado.texto, n.path, f.name), dado, offset: Some(f.offset), tamanho: Some(f.size) }
                 })
             })
             .collect(),

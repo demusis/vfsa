@@ -356,7 +356,7 @@ fn exif(node: &mut Node, t: &[u8], base: u64, diags: &mut Vec<Diagnostic>) {
             }
             let itens = |k: usize| -> Vec<&[u8]> { v.chunks_exact(unidade as usize).take(k).collect() };
             let valor = match tipo {
-                2 => Value::Text(String::from_utf8_lossy(v).trim_end_matches('\0').chars().take(4096).collect()),
+                2 => Value::Text(String::from_utf8_lossy(v).chars().take_while(|c| *c != '\0').filter(|c| !c.is_control()).take(4096).collect::<String>().trim_end().to_string()),
                 3 | 4 if count == 1 => Value::UInt(num(v)),
                 3 | 4 if count <= 8 => Value::Text(itens(8).iter().map(|x| num(x).to_string()).collect::<Vec<_>>().join(" ")),
                 9 if count == 1 => Value::Int(num(v) as u32 as i32 as i64),
