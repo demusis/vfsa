@@ -2,17 +2,24 @@
 //! que o produzem. Todo nó e todo campo carrega o intervalo de bytes de onde
 //! foi lido, para que a interface possa sincronizar árvore, propriedades e hex.
 
+pub mod adts;
+pub mod amr;
+pub mod c2pa;
 pub mod dahua;
 pub mod ebml;
 pub mod elementar;
 mod ebml_schema;
+pub mod extracao;
 pub mod facts;
+pub mod flac;
+pub mod gop;
 pub mod isobmff;
 pub mod jpeg;
 pub mod model;
 pub mod mp3;
 pub mod nal;
 pub mod ogg;
+pub mod png;
 pub mod ps;
 pub mod reader;
 pub mod riff;
@@ -25,7 +32,14 @@ pub use source::Evidence;
 
 /// Identifica o formato pelo conteúdo e devolve a árvore estrutural.
 /// Nunca falha: conteúdo não reconhecido ou corrompido vira diagnóstico.
+/// Com vídeo H.264/H.265 detalhado, acrescenta a análise de GOP (`gop`).
 pub fn parse(data: &[u8]) -> ParsedFile {
+    let mut f = parse_formato(data);
+    gop::anotar(&mut f);
+    f
+}
+
+fn parse_formato(data: &[u8]) -> ParsedFile {
     if isobmff::detect(data) {
         return isobmff::parse(data);
     }
@@ -37,6 +51,15 @@ pub fn parse(data: &[u8]) -> ParsedFile {
     }
     if ebml::detect(data) {
         return ebml::parse(data);
+    }
+    if png::detect(data) {
+        return png::parse(data);
+    }
+    if flac::detect(data) {
+        return flac::parse(data);
+    }
+    if amr::detect(data) {
+        return amr::parse(data);
     }
     if dahua::detect(data) {
         return dahua::parse(data);
@@ -52,6 +75,10 @@ pub fn parse(data: &[u8]) -> ParsedFile {
     }
     if elementar::detect(data) {
         return elementar::parse(data);
+    }
+    // Antes do MP3: o ADTS exige três quadros coerentes e aceita ID3v2 no início.
+    if adts::detect(data) {
+        return adts::parse(data);
     }
     if mp3::detect(data) {
         return mp3::parse(data);

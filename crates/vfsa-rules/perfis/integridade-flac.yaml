@@ -1,0 +1,54 @@
+# Perfil embutido do VFSA. Formato descrito em indicios-edicao-isobmff.yaml.
+
+nome: Integridade estrutural (FLAC)
+versao: "1.0"
+descricao: Verifica os blocos de metadados e os quadros de áudio de um arquivo FLAC.
+aplica_a: [FLAC]
+
+regras:
+  - nome: STREAMINFO presente e em primeiro lugar
+    descricao: A norma exige o bloco STREAMINFO (taxa, canais, total de amostras e MD5 do áudio) como primeiro bloco de metadados.
+    se_passa: O STREAMINFO é o primeiro bloco de metadados.
+    se_falha: O STREAMINFO está ausente, incompleto ou fora do primeiro lugar.
+    sem_diagnostico: [FLAC-STREAMINFO-AUSENTE]
+
+  - nome: Blocos de metadados completos
+    descricao: Bloco que declara mais bytes do que o arquivo contém, ou tipo inválido, indica cópia interrompida ou corrupção na área de metadados.
+    se_passa: Todos os blocos de metadados estão completos e têm tipo válido.
+    se_falha: Há bloco de metadados truncado ou de tipo inválido.
+    sem_diagnostico: [FLAC-BLOCO-TRUNCADO, FLAC-BLOCO-TIPO-INVALIDO]
+
+  - nome: CRC dos quadros de áudio
+    descricao: Cada quadro FLAC termina com um CRC-16 do próprio conteúdo. CRC divergente indica que o quadro foi alterado, está corrompido ou foi cortado ao meio.
+    se_passa: O CRC-16 de todos os quadros confere.
+    se_falha: Há quadros cujo CRC-16 não confere com o conteúdo.
+    sem_diagnostico: [FLAC-CRC-QUADRO-INVALIDO]
+
+  - nome: Dados fora dos quadros
+    descricao: Bytes entre quadros, ou depois do último, que não pertencem a nenhum quadro podem ser restos de quadros cortados, etiquetas anexadas ou conteúdo inserido.
+    nivel: aviso
+    se_passa: Todo o trecho de áudio é formado por quadros consecutivos.
+    se_falha: Há bytes sem sincronismo de quadro entre quadros ou depois do último.
+    sem_diagnostico: [FLAC-DADOS-SEM-SINCRONISMO, FLAC-DADOS-APOS-ULTIMO-QUADRO]
+
+  - nome: Continuidade da numeração dos quadros
+    descricao: Os quadros são numerados em sequência (ou pela amostra inicial). Saltos indicam quadros removidos, repetidos ou fora de ordem.
+    nivel: aviso
+    se_passa: A numeração dos quadros é contínua.
+    se_falha: Há salto ou repetição na numeração dos quadros.
+    sem_diagnostico: [FLAC-NUMERACAO-DESCONTINUA]
+
+  - nome: Total de amostras declarado
+    descricao: O STREAMINFO declara quantas amostras o arquivo tinha ao ser codificado. Cortes e junções feitos sem recodificar deixam esse total diferente da soma dos quadros.
+    nivel: aviso
+    se_passa: A soma dos blocos dos quadros confere com o total declarado, ou o total não foi declarado.
+    se_falha: A soma dos quadros localizados difere do total de amostras declarado no STREAMINFO.
+    sem_diagnostico: [FLAC-AMOSTRAS-DIVERGENTES]
+
+  - nome: Presença de quadros de áudio
+    descricao: Um arquivo FLAC íntegro tem ao menos um quadro de áudio depois dos metadados.
+    nivel: aviso
+    se_passa: O arquivo tem quadros de áudio.
+    se_falha: Nenhum quadro de áudio foi localizado.
+    no: frame
+    operador: existe

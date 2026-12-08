@@ -142,14 +142,134 @@ pub fn parse(data: &[u8]) -> ParsedFile {
         root.push(Node { id: 0, name: "dados-apos-EOI".into(), path: String::new(), offset: pos, size: n as u64, header_size: 0, fields: vec![field("content", bytes(r), pos, n as u64, None)], children: Vec::new() });
     }
 
+    jumbf_app11(data, &mut root, &mut diags);
     let mut file = ParsedFile { format: "JPEG".into(), size: len, root, diagnostics: diags };
     file.finalize();
     file
 }
 
+/// Metadados XMP: o texto e, se declarado, o programa que os gravou
+/// (CreatorTool). `base` é o offset absoluto de `x`.
+pub(crate) fn xmp(node: &mut Node, x: &[u8], base: u64) {
+    let texto = String::from_utf8_lossy(x);
+    for chave in ["CreatorTool"] {
+        if let Some(i) = texto.find(chave) {
+            let resto = &texto[i + chave.len()..];
+            let v: String = resto.trim_start_matches(['>', '=', '"', '\'']).chars().take_while(|ch| !matches!(ch, '<' | '"' | '\'')).take(200).collect();
+            if !v.is_empty() {
+                node.fields.push(field(chave, Value::Text(v), base + i as u64, chave.len() as u64, None));
+            }
+        }
+    }
+    node.fields.push(field("xmp", Value::Text(texto.chars().take(4096).collect()), base, x.len() as u64, None));
+}
+
+/// Tabelas de quantização do Anexo K da ITU-T T.81, em ordem natural.
+const LUMINANCIA: [u32; 64] = [
+    16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62, 18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92, 49, 64, 78, 87, 103,
+    121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99,
+];
+const CROMINANCIA: [u32; 64] = [
+    17, 18, 24, 47, 99, 99, 99, 99, 18, 21, 26, 66, 99, 99, 99, 99, 24, 26, 56, 99, 99, 99, 99, 99, 47, 66, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99,
+    99, 99, 99, 99, 99, 99, 99, 99, 99, 99,
+];
+/// Posição na ordem natural do k-ésimo valor em ordem zigue-zague.
+const ZIGUEZAGUE: [usize; 64] = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53,
+    60, 61, 54, 47, 55, 62, 63,
+];
+
+/// Tabela que a libjpeg (`jpeg_set_quality`) gera da tabela-base para a qualidade `q`.
+fn tabela_ijg(base: &[u32; 64], q: u32, max: u32) -> [u32; 64] {
+    let escala = if q < 50 { 5000 / q } else { 200 - 2 * q };
+    base.map(|b| ((b * escala + 50) / 100).clamp(1, max))
+}
+
+/// Qualidade IJG que melhor reproduz `zz` (valores em ordem zigue-zague):
+/// (qualidade, exata, nome da tabela-base).
+fn qualidade_ijg(zz: &[u32], max: u32) -> (u32, bool, &'static str) {
+    let mut natural = [0u32; 64];
+    for (k, v) in zz.iter().take(64).enumerate() {
+        natural[ZIGUEZAGUE[k]] = *v;
+    }
+    let mut melhor = (u64::MAX, 50, "luminância");
+    for (base, nome) in [(&LUMINANCIA, "luminância"), (&CROMINANCIA, "crominância")] {
+        for q in 1..=100 {
+            let erro: u64 = tabela_ijg(base, q, max).iter().zip(&natural).map(|(a, b)| a.abs_diff(*b) as u64).sum();
+            if erro < melhor.0 {
+                melhor = (erro, q, nome);
+            }
+        }
+    }
+    (melhor.1, melhor.0 == 0, melhor.2)
+}
+
+/// Conteúdo JUMBF (credenciais C2PA) em segmentos APP11 "JP" (ISO/IEC 19566-5):
+/// cada segmento traz CI, En (instância da caixa), Z (ordem do segmento) e
+/// repete o cabeçalho LBox/TBox da caixa; o conteúdo dos segmentos com o mesmo
+/// En e TBox, na ordem de Z, forma a caixa inteira. O nó remontado fica como
+/// filho do primeiro segmento, com offsets traduzidos para cada segmento.
+fn jumbf_app11(data: &[u8], root: &mut [Node], diags: &mut Vec<Diagnostic>) {
+    // (índice do nó, En, Z, TBox, início do conteúdo, fim)
+    let mut segs: Vec<(usize, u64, u64, u64, usize, usize)> = Vec::new();
+    for (k, n) in root.iter().enumerate() {
+        let (ini, fim) = ((n.offset + 4) as usize, (n.offset + n.size) as usize);
+        let Some(c) = data.get(ini..fim) else { continue };
+        if n.name == "APP11" && c.starts_with(b"JP") && c.len() >= 16 {
+            segs.push((k, be(&c[2..4]), be(&c[4..8]), be(&c[12..16]), ini, fim));
+        }
+    }
+    let mut grupos: Vec<(u64, u64)> = segs.iter().map(|s| (s.1, s.3)).collect();
+    grupos.sort();
+    grupos.dedup();
+    for (en, tbox) in grupos {
+        let mut g: Vec<_> = segs.iter().filter(|s| s.1 == en && s.3 == tbox).collect();
+        g.sort_by_key(|s| s.2);
+        let (mut dados, mut partes) = (Vec::new(), Vec::new());
+        let lbox = be(&data[g[0].4 + 8..g[0].4 + 12]);
+        let declarado = match lbox {
+            1 => data.get(g[0].4 + 16..g[0].4 + 24).map(be),
+            0 => None,
+            n => Some(n),
+        };
+        for (i, s) in g.iter().enumerate() {
+            // Do segundo em diante, pula o cabeçalho repetido da caixa.
+            let pulo = if i == 0 { 8 } else if lbox == 1 { 24 } else { 16 };
+            if s.4 + pulo < s.5 {
+                dados.extend_from_slice(&data[s.4 + pulo..s.5]);
+                partes.push(((s.4 + pulo) as u64, (s.5 - s.4 - pulo) as u64));
+            }
+        }
+        let sequencia = g.iter().enumerate().all(|(i, s)| s.2 == i as u64 + 1);
+        if !sequencia || declarado.is_some_and(|d| d != dados.len() as u64) {
+            diags.push(Diagnostic {
+                severity: Severity::Warning,
+                code: "JUMBF-INCOMPLETO".into(),
+                message: format!(
+                    "O conteúdo JUMBF dos segmentos APP11 (instância {en}) soma {} bytes em {} segmento(s){}{}.",
+                    dados.len(),
+                    g.len(),
+                    declarado.map(|d| format!(", mas a caixa declara {d}")).unwrap_or_default(),
+                    if sequencia { "" } else { "; a numeração dos segmentos tem falhas ou repetições" }
+                ),
+                offset: root[g[0].0].offset,
+            });
+        }
+        let no = crate::c2pa::ler(&dados, &partes, diags);
+        root[g[0].0].children.push(no);
+    }
+}
+
 fn segmento(node: &mut Node, m: u8, c: &[u8], base: u64, diags: &mut Vec<Diagnostic>) {
     let f = &mut node.fields;
     match m {
+        0xEB if c.starts_with(b"JP") && c.len() >= 16 => {
+            f.push(field("identifier", Value::Text("JP".into()), base, 2, Some("JPEG XT: caixa JUMBF".into())));
+            f.push(field("box_instance", Value::UInt(be(&c[2..4])), base + 2, 2, None));
+            f.push(field("sequence", Value::UInt(be(&c[4..8])), base + 4, 4, None));
+            f.push(field("LBox", Value::UInt(be(&c[8..12])), base + 8, 4, None));
+            f.push(field("TBox", Value::Text(crate::isobmff::fourcc_str(&c[12..16])), base + 12, 4, None));
+        }
         0xE0..=0xEF => {
             let id_len = c.iter().take(40).position(|b| *b == 0).unwrap_or(0);
             let id = String::from_utf8_lossy(&c[..id_len]).into_owned();
@@ -165,21 +285,7 @@ fn segmento(node: &mut Node, m: u8, c: &[u8], base: u64, diags: &mut Vec<Diagnos
                     f.push(field("thumbnail", Value::Text(format!("{}x{}", c[12], c[13])), base + 12, 2, None));
                 }
                 (0xE1, "Exif") if c.len() > 6 => exif(node, &c[6..], base + 6, diags),
-                (0xE1, "http://ns.adobe.com/xap/1.0/") => {
-                    let x = &c[id_len + 1..];
-                    let texto = String::from_utf8_lossy(x);
-                    // Programa que gravou os metadados XMP, se declarado.
-                    for chave in ["CreatorTool"] {
-                        if let Some(i) = texto.find(chave) {
-                            let resto = &texto[i + chave.len()..];
-                            let v: String = resto.trim_start_matches(['>', '=', '"', '\'']).chars().take_while(|ch| !matches!(ch, '<' | '"' | '\'')).take(200).collect();
-                            if !v.is_empty() {
-                                node.fields.push(field(chave, Value::Text(v), base + id_len as u64 + 1 + i as u64, chave.len() as u64, None));
-                            }
-                        }
-                    }
-                    node.fields.push(field("xmp", Value::Text(texto.chars().take(4096).collect()), base + id_len as u64 + 1, x.len() as u64, None));
-                }
+                (0xE1, "http://ns.adobe.com/xap/1.0/") => xmp(node, &c[id_len + 1..], base + id_len as u64 + 1),
                 (0xEE, "Adobe") if c.len() >= 12 => {
                     f.push(field("version", Value::UInt(be(&c[5..7])), base + 5, 2, None));
                     f.push(field("color_transform", Value::UInt(c[11] as u64), base + 11, 1, None));
@@ -193,7 +299,14 @@ fn segmento(node: &mut Node, m: u8, c: &[u8], base: u64, diags: &mut Vec<Diagnos
                 let (pq, tq) = (c[i] >> 4, c[i] & 0x0F);
                 let n = if pq == 0 { 64 } else { 128 };
                 let Some(t) = c.get(i + 1..i + 1 + n) else { break };
-                f.push(field(format!("table[{tq}]"), bytes(t), base + i as u64 + 1, n as u64, Some(format!("{} bits por valor, em ordem zigue-zague", if pq == 0 { 8 } else { 16 }))));
+                let off = base + i as u64 + 1;
+                f.push(field(format!("table[{tq}]"), bytes(t), off, n as u64, Some(format!("{} bits por valor, em ordem zigue-zague", if pq == 0 { 8 } else { 16 }))));
+                // Campos calculados: apontam para a própria tabela.
+                let (valores, max): (Vec<u32>, u32) = if pq == 0 { (t.iter().map(|v| *v as u32).collect(), 255) } else { (t.chunks_exact(2).map(|v| be(v) as u32).collect(), 32767) };
+                let (q, exata, nome) = qualidade_ijg(&valores, max);
+                let nota = if exata { format!("tabela {tq}: exata, tabela padrão de {nome} do Anexo K escalada pela libjpeg") } else { format!("tabela {tq}: aproximada (menor diferença), a tabela não é a padrão escalada") };
+                f.push(field("qualidade_IJG", Value::UInt(q as u64), off, n as u64, Some(nota)));
+                f.push(field("tabela_padrao", Value::Text(if exata { "sim" } else { "não" }.into()), off, n as u64, Some(format!("tabela {tq}"))));
                 i += 1 + n;
             }
         }
@@ -212,7 +325,10 @@ fn segmento(node: &mut Node, m: u8, c: &[u8], base: u64, diags: &mut Vec<Diagnos
             while i + 17 <= c.len() {
                 let total: usize = c[i + 1..i + 17].iter().map(|b| *b as usize).sum();
                 let classe = if c[i] >> 4 == 0 { "DC" } else { "AC" };
-                f.push(field(format!("table[{k}]"), Value::Text(format!("{classe} {} ({total} códigos)", c[i] & 0x0F)), base + i as u64, (17 + total) as u64, None));
+                // Contagens maiores que o segmento: o campo cobre só o que existe.
+                let cabe = (17 + total).min(c.len() - i);
+                let nota = (cabe < 17 + total).then(|| "tabela truncada: as contagens declaram mais códigos do que o segmento contém".to_string());
+                f.push(field(format!("table[{k}]"), Value::Text(format!("{classe} {} ({total} códigos)", c[i] & 0x0F)), base + i as u64, cabe as u64, nota));
                 i += 17 + total;
                 k += 1;
             }
@@ -304,7 +420,7 @@ fn nome_etiqueta(ifd: &str, tag: u64) -> String {
 }
 
 /// Lê o TIFF embutido no segmento Exif. `base` é o offset absoluto do TIFF.
-fn exif(node: &mut Node, t: &[u8], base: u64, diags: &mut Vec<Diagnostic>) {
+pub(crate) fn exif(node: &mut Node, t: &[u8], base: u64, diags: &mut Vec<Diagnostic>) {
     let invalido = |diags: &mut Vec<Diagnostic>, m: &str| diags.push(Diagnostic { severity: Severity::Warning, code: "EXIF-INVALIDO".into(), message: m.into(), offset: base });
     let le = match t.get(..4) {
         Some([b'I', b'I', 0x2A, 0x00]) => true,
@@ -517,6 +633,61 @@ mod tests {
         let ruim = seg(0xE1, b"Exif\0\0XX\x2A\x00\x08\0\0\0");
         let f = crate::parse(&[vec![0xFF, 0xD8], ruim, vec![0xFF, 0xD9]].concat());
         assert_eq!(f.diagnostics.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["EXIF-INVALIDO"]);
+    }
+
+    /// DQT com a tabela-base `b` escalada pela libjpeg para `q`, em zigue-zague.
+    fn dqt_ijg(tq: u8, b: &[u32; 64], q: u32) -> Vec<u8> {
+        let nat = tabela_ijg(b, q, 255);
+        [vec![tq], (0..64).map(|k| nat[ZIGUEZAGUE[k]] as u8).collect()].concat()
+    }
+
+    #[test]
+    fn qualidade_das_tabelas_de_quantizacao() {
+        let dqt = seg(0xDB, &[dqt_ijg(0, &LUMINANCIA, 75), dqt_ijg(1, &CROMINANCIA, 90)].concat());
+        let f = crate::parse(&[vec![0xFF, 0xD8], dqt, vec![0xFF, 0xD9]].concat());
+        assert_eq!(f.diagnostics, vec![]);
+        let d = f.find("DQT").unwrap();
+        let v = |c: &str| d.fields.iter().filter(|f| f.name == c).map(|f| f.value.to_string()).collect::<Vec<_>>();
+        assert_eq!(v("qualidade_IJG"), ["75", "90"]);
+        assert_eq!(v("tabela_padrao"), ["sim", "sim"]);
+        let q = d.fields.iter().find(|f| f.name == "qualidade_IJG").unwrap();
+        assert_eq!((q.offset, q.size), (d.field("table[0]").unwrap().offset, 64));
+        assert!(q.note.as_deref().unwrap().contains("luminância"));
+        // Tabela de luminância com qualidade 50 como aparece nos arquivos (zigue-zague).
+        let zz = [
+            16, 11, 12, 14, 12, 10, 16, 14, 13, 14, 18, 17, 16, 19, 24, 40, 26, 24, 22, 22, 24, 49, 35, 37, 29, 40, 58, 51, 61, 60, 57, 51, 56, 55, 64, 72, 92, 78, 64, 68, 87, 69, 55, 56, 80, 109, 81, 87, 95, 98, 103, 104,
+            103, 62, 77, 113, 121, 112, 100, 120, 92, 101, 103, 99,
+        ];
+        assert_eq!(qualidade_ijg(&zz, 255), (50, true, "luminância"));
+        // Tabela não padronizada (todos os valores 16): qualidade aproximada.
+        let f = crate::parse(&jpeg());
+        let d = f.find("DQT").unwrap();
+        assert_eq!(d.field("tabela_padrao").unwrap().value.to_string(), "não");
+        assert!(d.field("qualidade_IJG").unwrap().note.as_deref().unwrap().contains("aproximada"));
+    }
+
+    #[test]
+    fn credenciais_c2pa_em_dois_segmentos_app11() {
+        let a = crate::c2pa::tests::armazem();
+        let corte = 40;
+        let cab = |z: u32| [&b"JP"[..], &[0, 1], &z.to_be_bytes()].concat();
+        let s1 = seg(0xEB, &[cab(1), a[..corte].to_vec()].concat());
+        let s2 = seg(0xEB, &[cab(2), a[..8].to_vec(), a[corte..].to_vec()].concat());
+        let data = [vec![0xFF, 0xD8], s1, s2, vec![0xFF, 0xD9]].concat();
+        let f = crate::parse(&data);
+        assert_eq!(f.diagnostics, vec![]);
+        assert_eq!(txt(&f, "APP11[2]", "sequence"), "2");
+        assert_eq!(txt(&f, "APP11[1]", "TBox"), "jumb");
+        let c = f.find("APP11[1]/C2PA").expect("C2PA");
+        assert_eq!(c.offset, 2 + 4 + 8);
+        let g = c.field("claim_generator").unwrap();
+        assert_eq!(g.value.to_string(), "Adobe Photoshop 26.0");
+        // O texto está no segundo segmento; o offset aponta para ele no arquivo.
+        assert_eq!(&data[g.offset as usize..(g.offset + g.size) as usize], b"Adobe Photoshop 26.0");
+        // Sem o segundo segmento, o conteúdo fica incompleto.
+        let s1 = seg(0xEB, &[cab(1), a[..corte].to_vec()].concat());
+        let f = crate::parse(&[vec![0xFF, 0xD8], s1, vec![0xFF, 0xD9]].concat());
+        assert!(f.diagnostics.iter().any(|d| d.code == "JUMBF-INCOMPLETO"), "{:?}", f.diagnostics);
     }
 
     #[test]

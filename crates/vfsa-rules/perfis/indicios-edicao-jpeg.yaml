@@ -2,7 +2,7 @@
 # Regra não satisfeita é um INDÍCIO a ser examinado, não uma conclusão.
 
 nome: Indícios de edição ou reprocessamento (JPEG)
-versao: "1.0"
+versao: "1.1"
 descricao: >
   Traços que costumam aparecer quando uma fotografia foi aberta e regravada
   por um programa, ou enviada por aplicativo que a recomprime.
@@ -79,6 +79,34 @@ regras:
     campo: "APP1/IFD0@DateTime"
     operador: igual
     valor_de: "APP1/ExifIFD@DateTimeOriginal"
+
+  - nome: Credenciais de conteúdo (C2PA)
+    descricao: >
+      Manifestos C2PA (credenciais de conteúdo), guardados em segmentos APP11,
+      registram o histórico que o próprio arquivo declara: o programa ou aparelho
+      que gerou o manifesto e as ações informadas (criação, edição etc.). O VFSA
+      mostra o que está declarado, mas NÃO valida as assinaturas digitais; o
+      conteúdo pode ter sido alterado ou copiado de outro arquivo.
+    nivel: info
+    se_passa: A imagem não traz manifesto C2PA.
+    se_falha: A imagem traz um manifesto C2PA; o gerador e as ações declarados estão abaixo (assinaturas não validadas).
+    criterio: Campo informativo; é sempre mostrado quando existe.
+    campo: "**/C2PA@credenciais"
+    operador: nao_existe
+
+  - nome: Qualidade estimada das tabelas de quantização
+    descricao: >
+      Compara cada tabela de quantização (DQT) com as tabelas padrão do Anexo K
+      escaladas pela fórmula da libjpeg (IJG). Tabelas não padronizadas são
+      usuais em câmeras e celulares; tabelas IJG exatas são usuais em programas
+      baseados na libjpeg (editores, conversores, aplicativos que recomprimem),
+      mas muitas câmeras também as usam. Nada disso é conclusivo: compare com imagens de referência do aparelho alegado.
+    nivel: info
+    se_passa: A imagem não tem tabelas de quantização legíveis.
+    se_falha: Qualidade IJG estimada de cada tabela, e se ela coincide exatamente com a tabela padrão escalada.
+    criterio: Campo informativo; é sempre mostrado quando existe.
+    campo: "DQT@qualidade_IJG"
+    operador: nao_existe
 
   - nome: Dados após o fim da imagem
     descricao: Depois do marcador de fim pode haver uma segunda imagem (miniatura, formato multi-imagem), um vídeo (foto com movimento) ou conteúdo anexado. Convém identificar o que é.

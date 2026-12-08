@@ -15,14 +15,14 @@ use vfsa_core::{Field, Node, ParsedFile};
 
 /// Níveis com mais filhos que isto, em qualquer dos lados, são resumidos.
 const MAX_NIVEL: usize = 400;
-const MAX_DIFERENCAS: usize = 5000;
+pub(crate) const MAX_DIFERENCAS: usize = 5000;
 /// Um nível com este tanto de nós de mesmo nome é tratado como repetitivo.
 const REPETICAO: usize = 16;
 /// Em níveis repetitivos, quantos nós iniciais são comparados par a par.
 const INICIAIS: usize = 4;
 const MAX_PROFUNDIDADE: usize = 24;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Tipo {
     /// Nó presente só no primeiro arquivo.

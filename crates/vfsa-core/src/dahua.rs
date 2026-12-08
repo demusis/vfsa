@@ -125,6 +125,7 @@ pub fn parse(data: &[u8]) -> ParsedFile {
     let (mut quadros, mut quadros_video) = (0usize, 0usize);
     // Codec do vídeo, identificado no primeiro quadro que traz parâmetros (SPS/VPS).
     let mut codec: Option<Codec> = None;
+    let mut ctx = nal::Contexto::default();
 
     if data.starts_with(b"DAHUA") {
         let size = CABECALHO_ARQUIVO.min(len);
@@ -248,7 +249,7 @@ pub fn parse(data: &[u8]) -> ParsedFile {
         if matches!(tipo, 0xFC | 0xFD) && payload_end > ext_end {
             codec = codec.or_else(|| nal::detectar_annex_b(data, ext_end, payload_end));
             if let Some(c) = codec {
-                children = nal::annex_b(data, ext_end, payload_end, c);
+                children = nal::annex_b_com(data, ext_end, payload_end, c, nal::MAX_POR_AMOSTRA, &mut ctx);
             }
         }
         root.push(Node { id: 0, name: "DHAV".into(), path: String::new(), offset: pos, size, header_size: CABECALHO_QUADRO, fields: f, children });

@@ -12,10 +12,19 @@
 pub mod assinatura;
 mod caso;
 pub mod comparar;
+pub mod datas;
+mod figuras;
+pub mod grupo;
+pub mod reconferir;
+pub mod saida;
 pub mod util;
 
 pub use assinatura::{Assinatura, Exemplar, Proximidade, Referencia, Similaridade};
-pub use caso::{anotacoes_do_json, Anotacao, Caso, Evento, Meta};
+pub use caso::{anotacoes_do_json, Anotacao, Caso, Evento, GrupoDuplicado, Meta};
+pub use datas::{DataRegistrada, DatasDoSistema, Incoerencia, LinhaDoTempo};
+pub use figuras::{Figura, MAX_PONTOS};
+pub use grupo::ComparacaoDeGrupo;
+pub use reconferir::{reconferir, Reconferencia};
 
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -119,7 +128,9 @@ impl Motor {
     pub fn chave(&self) -> String {
         let mut partes = vec![format!("vfsa {VERSAO}"), "hashes sha512+sha256+md5".to_string()];
         partes.push(self.mediainfo.as_ref().map_or("sem mediainfo".into(), |m| m.version.clone()));
-        partes.extend(self.perfis.iter().map(|p| format!("perfil {} {}", p.nome, p.versao)));
+        // O conteúdo entra na chave: o editor de perfis pode mudar regras sem mudar a versão.
+        // A forma de depuração é estável e existe também para perfis importados do MediaConch.
+        partes.extend(self.perfis.iter().map(|p| format!("perfil {} {} {}", p.nome, p.versao, util::sha256_hex(format!("{p:?}").as_bytes()))));
         for r in &self.referencias {
             let exemplares: Vec<&str> = r.exemplares.iter().map(|e| e.sha256.as_str()).collect();
             partes.push(format!("ref {} {}", r.nome, exemplares.join(",")));
@@ -164,7 +175,17 @@ impl Motor {
     }
 
     fn analisar_aberto(&self, ev: &Evidence, h: util::Hashes) -> Analise {
+        self.analisar_com_datas(ev, h).0
+    }
+
+    /// A análise e as datas declaradas dentro do arquivo (sem as do sistema de arquivos).
+    fn analisar_com_datas(&self, ev: &Evidence, h: util::Hashes) -> (Analise, Vec<DataRegistrada>) {
         let estrutura = vfsa_core::parse(ev.bytes());
+        let datas = datas::datas_internas(&estrutura);
+        (self.analisar_estrutura(ev, h, &estrutura), datas)
+    }
+
+    fn analisar_estrutura(&self, ev: &Evidence, h: util::Hashes, estrutura: &vfsa_core::ParsedFile) -> Analise {
         let (fatos, mediainfo) = match &self.mediainfo {
             Some(m) => match m.analyze(&ev.path) {
                 Ok(r) => (Some(r.facts), m.version.clone()),
@@ -266,6 +287,7 @@ pub fn executar(
 ) -> Result<Vec<Analise>, Erro> {
     let chave = motor.chave();
     let existentes: HashMap<String, Analise> = caso.analises_por_hash()?;
+    let datas_existentes = caso.datas_internas_por_hash()?;
     let concluidos = AtomicUsize::new(0);
     let total = arquivos.len();
     caso.registrar("lote_iniciado", serde_json::json!({ "arquivos": total, "chave": chave, "vfsa": VERSAO,
@@ -273,15 +295,15 @@ pub fn executar(
         "perfis": motor.perfis.iter().map(|p| format!("{} {}", p.nome, p.versao)).collect::<Vec<_>>(),
         "referencias": motor.referencias.iter().map(|r| r.nome.clone()).collect::<Vec<_>>() }))?;
 
-    let resultados: Vec<Option<(Analise, bool)>> = arquivos
+    let resultados: Vec<Option<(Analise, bool, Vec<DataRegistrada>)>> = arquivos
         .par_iter()
         .map(|caminho| {
             if cancelar.load(Ordering::Relaxed) {
                 return None;
             }
             let caminho = &normalizar(caminho);
-            let (analise, reaproveitada) = match Evidence::open(caminho) {
-                Err(e) => (motor.falha(caminho, format!("Não foi possível abrir: {e}")), false),
+            let (analise, reaproveitada, mut datas) = match Evidence::open(caminho) {
+                Err(e) => (motor.falha(caminho, format!("Não foi possível abrir: {e}")), false, Vec::new()),
                 Ok(ev) => {
                     let h = util::hashes(ev.bytes());
                     match existentes.get(&h.sha256).filter(|a| a.chave == chave && a.erro.is_none()) {
@@ -289,22 +311,36 @@ pub fn executar(
                             let mut a = a.clone();
                             a.caminho = ev.path.display().to_string();
                             a.nome = nome_de(&ev.path);
-                            (a, true)
+                            // Análise de antes das datas: só a árvore é refeita, para obtê-las.
+                            let datas = datas_existentes.get(&h.sha256).cloned().unwrap_or_else(|| datas::datas_internas(&vfsa_core::parse(ev.bytes())));
+                            (a, true, datas)
                         }
-                        None => (motor.analisar_aberto(&ev, h), false),
+                        None => {
+                            let (a, d) = motor.analisar_com_datas(&ev, h);
+                            (a, false, d)
+                        }
                     }
                 }
             };
+            if analise.erro.is_none() {
+                datas.extend(DatasDoSistema::ler(Path::new(&analise.caminho)).datas());
+            }
             let n = concluidos.fetch_add(1, Ordering::Relaxed) + 1;
             progresso(Progresso { concluidos: n, total, arquivo: analise.nome.clone(), reaproveitada });
-            Some((analise, reaproveitada))
+            Some((analise, reaproveitada, datas))
         })
         .collect();
 
-    let feitos: Vec<(Analise, bool)> = resultados.into_iter().flatten().collect();
-    let reaproveitadas = feitos.iter().filter(|(_, r)| *r).count();
-    let analises: Vec<Analise> = feitos.into_iter().map(|(a, _)| a).collect();
+    let feitos: Vec<(Analise, bool, Vec<DataRegistrada>)> = resultados.into_iter().flatten().collect();
+    let reaproveitadas = feitos.iter().filter(|(_, r, _)| *r).count();
+    let mut analises = Vec::with_capacity(feitos.len());
+    let mut datas = Vec::with_capacity(feitos.len());
+    for (a, _, d) in feitos {
+        datas.push((a.caminho.clone(), Caso::chave_analise(&a), d));
+        analises.push(a);
+    }
     caso.gravar(&analises)?;
+    caso.gravar_datas(&datas)?;
     caso.registrar("lote_concluido", serde_json::json!({ "analisados": analises.len(), "reaproveitados": reaproveitadas,
         "com_erro": analises.iter().filter(|a| a.erro.is_some()).count(), "cancelado": cancelar.load(Ordering::Relaxed) }))?;
     Ok(analises)

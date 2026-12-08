@@ -429,9 +429,10 @@ fn exportar(st: &mut AppState) {
     if let Some(d) = st.lote.dir_export.clone().or_else(crate::app::pasta_documentos) {
         dlg = dlg.set_directory(d);
     }
-    let Some(destino) = dlg.save_file() else { return };
+    let Some(escolhido) = dlg.save_file() else { return };
+    let Some(destino) = st.destino_aceito(&escolhido, &[]) else { return };
     st.lote.dir_export = destino.parent().map(|p| p.to_path_buf());
-    if let Err(e) = std::fs::write(&destino, texto) {
-        st.erro("Erro ao exportar CSV", format!("Não foi possível gravar '{}':\n{e}", destino.display()));
+    if let Err(e) = vfsa_batch::saida::gravar_bytes(&destino, texto.as_bytes(), true) {
+        st.erro("Erro ao exportar CSV", e);
     }
 }

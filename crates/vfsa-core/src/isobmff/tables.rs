@@ -11,6 +11,9 @@ pub enum F {
     U16,
     U32,
     I16,
+    I32,
+    /// Texto terminado em NUL (o NUL é consumido; sem NUL, vai até o fim da caixa).
+    CStr,
     /// 32 bits se version = 0, 64 bits se version = 1.
     VU,
     /// Como `VU`, interpretado como segundos desde 1904-01-01 UTC.
@@ -127,6 +130,19 @@ const HVCC: Spec = &[
     ("general_level_idc", U8),
 ];
 const FRMA: Spec = &[("data_format", FourCC)];
+// Propriedades de imagem HEIF/AVIF (ISO/IEC 23008-12), dentro de iprp/ipco.
+const ISPE: Spec = &[("", VerFlags), ("image_width", U32), ("image_height", U32)];
+const CLAP: Spec = &[
+    ("cleanApertureWidthN", U32),
+    ("cleanApertureWidthD", U32),
+    ("cleanApertureHeightN", U32),
+    ("cleanApertureHeightD", U32),
+    ("horizOffN", I32),
+    ("horizOffD", U32),
+    ("vertOffN", I32),
+    ("vertOffD", U32),
+];
+const AUXC: Spec = &[("", VerFlags), ("aux_type", CStr), ("aux_subtype", RestAuto)];
 const URL: Spec = &[("", VerFlags), ("location", RestAuto)];
 const REST: Spec = &[("content", RestAuto)];
 
@@ -170,7 +186,7 @@ pub fn is_container(typ: &[u8; 4]) -> bool {
         typ,
         b"moov" | b"trak" | b"mdia" | b"minf" | b"stbl" | b"dinf" | b"edts" | b"udta" | b"mvex"
             | b"moof" | b"traf" | b"mfra" | b"meco" | b"sinf" | b"schi" | b"tref" | b"gmhd"
-            | b"wave" | b"tapt" | b"clip" | b"matt" | b"strk" | b"ipro"
+            | b"wave" | b"tapt" | b"clip" | b"matt" | b"strk" | b"ipro" | b"iprp" | b"ipco"
     )
 }
 
@@ -197,6 +213,9 @@ pub fn spec(typ: &[u8; 4]) -> Option<Spec> {
         b"avcC" => AVCC,
         b"hvcC" => HVCC,
         b"frma" => FRMA,
+        b"ispe" => ISPE,
+        b"clap" => CLAP,
+        b"auxC" => AUXC,
         b"url " => URL,
         b"free" | b"skip" => REST,
         _ => return None,

@@ -15,13 +15,14 @@ enum Acao {
 }
 
 pub fn ui(ui: &mut Ui, st: &mut AppState) {
-    let AppState { entries, active, prefs, .. } = st;
+    let AppState { entries, active, prefs, extrair, .. } = st;
     let hex = prefs.hex;
     let Some(doc) = active_doc(entries, *active) else {
         super::sem_documento_com_botao(ui);
         return;
     };
     let loaded = doc.loaded.clone();
+    let doc_id = doc.id;
     if super::formato_desconhecido(&loaded) {
         super::aviso_formato_desconhecido(ui);
         return;
@@ -141,6 +142,18 @@ pub fn ui(ui: &mut Ui, st: &mut AppState) {
                 if resp.clicked() {
                     acao = Some(if e_campo { Acao::Campo(no.id, linha.field) } else { Acao::No(no.id) });
                 }
+                resp.context_menu(|ui| {
+                    let mut salvar = |ui: &mut Ui, rotulo: &str, offset: u64, tamanho: u64| {
+                        if ui.add_enabled(tamanho > 0, egui::Button::new(rotulo)).clicked() {
+                            extrair.pedido = Some(crate::extrair_ui::Pedido::Intervalo { doc: doc_id, offset, tamanho });
+                            ui.close();
+                        }
+                    };
+                    salvar(ui, "Salvar bytes do nó…", no.offset, no.size);
+                    if e_campo {
+                        salvar(ui, "Salvar bytes do campo…", off, tam);
+                    }
+                });
             }
         },
     );

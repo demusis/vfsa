@@ -493,3 +493,194 @@ fn chaves_valem_so_no_proprio_meta_e_residuo_nao_vira_item() {
     let codigos: Vec<_> = f.diagnostics.iter().map(|d| (d.code.as_str(), d.severity)).collect();
     assert_eq!(codigos, [("ISO-DADOS-NAO-RECONHECIDOS", Severity::Warning)]);
 }
+
+/// HEIC mínimo: item 1 (hvc1, 10 bytes) e item 2 (Exif), ambos no mdat;
+/// `extra` é somado ao offset do item Exif no iloc.
+fn heic(extra: u32) -> Vec<u8> {
+    let u16b = |v: u16| v.to_be_bytes().to_vec();
+    let u = |v: u32| v.to_be_bytes().to_vec();
+    let ftyp = bx(b"ftyp", &cat(&[b"heic", &u(0), b"mif1", b"heic"]));
+    let hdlr = bx(b"hdlr", &cat(&[&[0; 8], b"pict", &[0; 13]]));
+    let pitm = bx(b"pitm", &cat(&[&[0; 4], &u16b(1)]));
+    let infe = |id: u16, t: &[u8; 4]| bx(b"infe", &cat(&[&[2, 0, 0, 0], &u16b(id), &u16b(0), t, b"\0"]));
+    let iinf = bx(b"iinf", &cat(&[&[0; 4], &u16b(2), &infe(1, b"hvc1"), &infe(2, b"Exif")]));
+    let iref = bx(b"iref", &cat(&[&[0; 4], &bx(b"cdsc", &cat(&[&u16b(2), &u16b(1), &u16b(1)]))]));
+    let ispe = bx(b"ispe", &cat(&[&[0; 4], &u(4032), &u(3024)]));
+    let hvcc = bx(b"hvcC", &cat(&[&[1, 1], &u(0x6000_0000), &[0x90, 0, 0, 0, 0, 0], &[90]]));
+    let colr = bx(b"colr", &cat(&[b"nclx", &u16b(1), &u16b(13), &u16b(6), &[0x80]]));
+    let ipco = bx(b"ipco", &cat(&[&hvcc, &ispe, &colr, &bx(b"irot", &[1]), &bx(b"pixi", &[0, 0, 0, 0, 3, 8, 8, 8])]));
+    let ipma = bx(b"ipma", &cat(&[&[0; 4], &u(1), &u16b(1), &[3, 0x81, 0x02, 0x05]]));
+    let iprp = bx(b"iprp", &cat(&[&ipco, &ipma]));
+    // TIFF big-endian com IFD0 = { Make: "Apple" }.
+    let tiff = cat(&[b"MM\0\x2A", &u(8), &u16b(1), &u16b(0x010F), &u16b(2), &u(6), &u(26), &u(0), b"Apple\0"]);
+    let exif = cat(&[&u(6), b"Exif\0\0", &tiff]);
+    let iloc = |base: u32| {
+        let item = |id: u16, off: u32, len: usize| cat(&[&u16b(id), &u16b(0), &u16b(0), &u16b(1), &u(off), &u(len as u32)]);
+        bx(b"iloc", &cat(&[&[1, 0, 0, 0, 0x44, 0x00], &u16b(2), &item(1, base, 10), &item(2, base + 10 + extra, exif.len())]))
+    };
+    let meta_len = 8 + 4 + hdlr.len() + pitm.len() + iinf.len() + iloc(0).len() + iref.len() + iprp.len();
+    let base = (ftyp.len() + meta_len + 8) as u32;
+    let meta = bx(b"meta", &cat(&[&[0; 4], &hdlr, &pitm, &iinf, &iloc(base), &iref, &iprp]));
+    cat(&[&ftyp, &meta, &bx(b"mdat", &cat(&[&[0x26; 10], &exif]))])
+}
+
+#[test]
+fn imagem_heic_com_itens() {
+    let data = heic(0);
+    let f = parse(&data);
+    assert_eq!(f.diagnostics, vec![]);
+    assert_eq!(f.find("ftyp").unwrap().field("major_brand").unwrap().note.as_deref(), Some("HEIF com HEVC (imagem HEIC)"));
+    assert_eq!(text(f.find("meta/pitm").unwrap(), "item_ID"), "1");
+    assert_eq!(text(f.find("meta/iinf/infe[2]").unwrap(), "item_type"), "Exif");
+    assert_eq!(text(f.find("meta/iinf").unwrap(), "entry_count"), "2");
+    let iloc = f.find("meta/iloc").unwrap();
+    assert_eq!(text(iloc, "item[1].item_ID"), "2");
+    assert_eq!(text(iloc, "item[0].construction_method"), "0");
+    let off = iloc.field("item[0].extent[0].offset").unwrap();
+    assert_eq!(off.size, 4);
+    assert_eq!(&data[off.offset as usize..off.offset as usize + 4], &off.value.to_string().parse::<u32>().unwrap().to_be_bytes());
+    let cdsc = f.find("meta/iref/cdsc").unwrap();
+    assert_eq!((text(cdsc, "from_item_ID"), text(cdsc, "to_item_ID")), ("2".into(), "1".into()));
+    assert_eq!(text(f.find("meta/iprp/ipco/ispe").unwrap(), "image_width"), "4032");
+    assert_eq!(text(f.find("meta/iprp/ipco/hvcC").unwrap(), "general_level_idc"), "90");
+    assert_eq!(text(f.find("meta/iprp/ipco/colr").unwrap(), "colour_type"), "nclx");
+    assert_eq!(text(f.find("meta/iprp/ipco/irot").unwrap(), "angle"), "90");
+    assert_eq!(text(f.find("meta/iprp/ipco/pixi").unwrap(), "bits_per_channel"), "8 8 8");
+    assert_eq!(text(f.find("meta/iprp/ipma").unwrap(), "item[0]"), "item 1: 1* 2 5");
+    // Itens viram nós dentro do mdat; o Exif é detalhado.
+    let mdat = f.find("mdat").unwrap();
+    assert_eq!(mdat.children.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(), ["item", "Exif"]);
+    assert_eq!(mdat.children[0].offset, mdat.offset + 8);
+    let make = f.find("mdat/Exif/IFD0").unwrap().field("Make").unwrap();
+    assert_eq!(make.value.to_string(), "Apple");
+    assert_eq!(&data[make.offset as usize..make.offset as usize + 5], b"Apple");
+}
+
+#[test]
+fn itens_heic_com_varios_trechos_e_tamanho_zero() {
+    let u16b = |v: u16| v.to_be_bytes().to_vec();
+    let u = |v: u32| v.to_be_bytes().to_vec();
+    let ftyp = bx(b"ftyp", &cat(&[b"heic", &u(0), b"mif1", b"heic"]));
+    let hdlr = bx(b"hdlr", &cat(&[&[0; 8], b"pict", &[0; 13]]));
+    let infe = |id: u16| bx(b"infe", &cat(&[&[2, 0, 0, 0], &u16b(id), &u16b(0), b"hvc1", b"\0"]));
+    let iinf = bx(b"iinf", &cat(&[&[0; 4], &u16b(3), &infe(1), &infe(2), &infe(3)]));
+    // Item 1 em dois trechos, item 2 entre eles e item 3 com tamanho 0 (até o fim do mdat).
+    let iloc = |b: u32| {
+        let item = |id: u16, ext: &[(u32, u32)]| cat(&[&u16b(id), &u16b(0), &u16b(0), &u16b(ext.len() as u16), &ext.iter().flat_map(|(o, n)| cat(&[&u(b + o), &u(*n)])).collect::<Vec<_>>()]);
+        bx(b"iloc", &cat(&[&[1, 0, 0, 0, 0x44, 0x00], &u16b(3), &item(1, &[(0, 20), (40, 20)]), &item(2, &[(20, 20)]), &item(3, &[(60, 0)])]))
+    };
+    let meta = |b: u32| bx(b"meta", &cat(&[&[0; 4], &hdlr, &iinf, &iloc(b)]));
+    let base = (ftyp.len() + meta(0).len() + 8) as u64;
+    let data = cat(&[&ftyp, &meta(base as u32), &bx(b"mdat", &[0x26; 80])]);
+    let f = parse(&data);
+    assert_eq!(f.diagnostics, vec![]);
+    let mdat = f.find("mdat").unwrap();
+    let trechos: Vec<_> = mdat.children.iter().map(|n| (n.offset - base, n.size, text(n, "item_ID"))).collect();
+    assert_eq!(trechos, [(0, 20, "1".to_string()), (20, 20, "2".into()), (40, 20, "1".into()), (60, 20, "3".into())]);
+    assert_eq!(mdat.children[2].field("extent").unwrap().note.as_deref(), Some("trecho 2 de 2"));
+    // Nada do mdat fica como "não referenciado".
+    assert_eq!(crate::extracao::intervalos_nao_referenciados(&f).unwrap(), vec![]);
+}
+
+#[test]
+fn item_heic_fora_do_arquivo() {
+    let f = parse(&heic(1000));
+    let codigos: Vec<_> = f.diagnostics.iter().map(|d| (d.code.as_str(), d.severity)).collect();
+    assert_eq!(codigos, [("ISO-ITEM-FORA-DO-ARQUIVO", Severity::Error)]);
+    assert_eq!(f.find("mdat").unwrap().children.len(), 1);
+    let data = heic(0);
+    for n in 0..=data.len() {
+        let _ = parse(&data[..n]);
+    }
+    for i in 0..data.len() {
+        for x in [0xFF, 0x80, 0x01] {
+            let mut d = data.clone();
+            d[i] ^= x;
+            let _ = parse(&d);
+        }
+    }
+}
+
+#[test]
+fn credenciais_c2pa_em_mp4() {
+    let armazem = crate::c2pa::tests::armazem();
+    let uuid = bx(b"uuid", &cat(&[&crate::c2pa::UUID_ISOBMFF, &[0; 4], b"manifest\0", &[0; 8], &armazem]));
+    let data = cat(&[&sample(1), &uuid]);
+    let f = parse(&data);
+    assert_eq!(f.diagnostics, vec![]);
+    let u = f.find("uuid").unwrap();
+    assert_eq!(text(u, "purpose"), "manifest");
+    let c = f.find("uuid/C2PA").unwrap();
+    assert_eq!(c.offset, u.offset + 8 + 16 + 4 + 9 + 8);
+    assert_eq!(text(c, "claim_generator"), "Adobe Photoshop 26.0");
+    assert!(text(c, "credenciais").contains("c2pa.edited"));
+}
+
+/// Como `com_amostras`, com SPS e PPS no avcC e `orfao` no fim do mdat, fora do índice.
+fn com_trecho_orfao(orfao: &[u8]) -> Vec<u8> {
+    let mut data = com_amostras(orfao.len());
+    let i = data.windows(4).position(|w| w == [0xEE; 4]).unwrap();
+    data[i..i + orfao.len()].copy_from_slice(orfao);
+    // avcC completo no lugar do de 5 bytes: as caixas que o contêm crescem 13 bytes.
+    let avcc = bx(b"avcC", &[1, 100, 0, 40, 0xFF, 0xE1, 0, 5, 0x67, 100, 0, 40, 0xAC, 1, 0, 2, 0x68, 0xEE]);
+    let p = data.windows(4).position(|w| w == b"avcC").unwrap() - 4;
+    data.splice(p..p + 13, avcc);
+    for caixa in [b"moov", b"trak", b"mdia", b"minf", b"stbl", b"stsd", b"avc1"] {
+        let k = data.windows(4).rposition(|w| w == caixa).unwrap() - 4;
+        let n = u32::from_be_bytes(data[k..k + 4].try_into().unwrap()) + 13;
+        data[k..k + 4].copy_from_slice(&n.to_be_bytes());
+    }
+    data
+}
+
+#[test]
+fn recuperacao_de_trecho_nao_referenciado() {
+    use crate::extracao::*;
+    let u = |v: u32| v.to_be_bytes().to_vec();
+    let nals = cat(&[&u(3), &[0x65, 0x88, 0x84], &u(2), &[0x41, 0x9A], &u(2), &[0x41, 0x9A]]);
+    let sps_pps = [0, 0, 0, 1, 0x67, 100, 0, 40, 0xAC, 0, 0, 0, 1, 0x68, 0xEE];
+    let esperado = cat(&[&sps_pps, &[0, 0, 0, 1, 0x65, 0x88, 0x84], &[0, 0, 0, 1, 0x41, 0x9A], &[0, 0, 0, 1, 0x41, 0x9A]]);
+    // Trecho alinhado com o início de uma unidade e trecho que começa no meio de uma.
+    for (lixo, orfao) in [(0u64, nals.clone()), (3, cat(&[&[0x12, 0x34, 0x56], &nals]))] {
+        let data = com_trecho_orfao(&orfao);
+        let f = parse(&data);
+        assert!(f.find("moov/trak/mdia/minf/stbl/stsd/avc1/avcC").is_some());
+        let iv = intervalos_nao_referenciados(&f).unwrap();
+        assert_eq!(iv, [Intervalo { offset: 53, tamanho: orfao.len() as u64 }]);
+        let mut saida = Vec::new();
+        let r = recuperar_nao_referenciados(&data, &f, &mut saida).unwrap();
+        assert_eq!(saida, esperado);
+        assert_eq!((r.trilha, r.codec, r.conjuntos_de_parametros), (1, "H.264", 2));
+        let i = &r.intervalos[0];
+        assert_eq!((i.unidades, i.aproveitados, i.descartados, i.quadro_chave), (3, nals.len() as u64, lixo, true));
+        assert_eq!(i.tipos, [("IDR".to_string(), 1), ("slice_P".to_string(), 2)]);
+        // Cópia crua do trecho.
+        let mut crua = Vec::new();
+        extrair_intervalo(&data, iv[0].offset, iv[0].tamanho, &mut crua).unwrap();
+        assert_eq!(crua, orfao);
+    }
+    let data = com_trecho_orfao(&nals);
+    let f = parse(&data);
+    assert!(matches!(extrair_intervalo(&data, data.len() as u64 - 2, 3, &mut Vec::new()), Err(ErroExtracao::ForaDoArquivo { .. })));
+    assert!(matches!(extrair_intervalo(&data, u64::MAX, 2, &mut Vec::new()), Err(ErroExtracao::ForaDoArquivo { .. })));
+    // Trilha inteira e faixa de amostras: SPS/PPS do avcC e as unidades de cada amostra.
+    let mut saida = Vec::new();
+    let r = exportar_trilha(&data, &f, None, None, &mut saida).unwrap();
+    assert_eq!((r.amostras, r.unidades, r.amostras_incoerentes, r.limitado), (2, 3, 0, false));
+    assert_eq!(saida, cat(&[&sps_pps, &[0, 0, 0, 1, 0x67, 100, 0, 40, 0xAC, 0, 0, 0, 1, 0x65, 0x88, 0, 0, 0, 1, 0x41, 0x98]]));
+    let mut saida = Vec::new();
+    let r = exportar_trilha(&data, &f, Some(1), Some(1..2), &mut saida).unwrap();
+    assert_eq!((r.amostras, saida.len()), (1, sps_pps.len() + 6));
+    assert!(matches!(exportar_trilha(&data, &f, Some(9), None, &mut Vec::new()), Err(ErroExtracao::SemVideo(_))));
+    // Sem trilha de vídeo H.264/H.265: erro explicativo.
+    let heif = heic(0);
+    assert!(matches!(recuperar_nao_referenciados(&heif, &parse(&heif), &mut Vec::new()), Err(ErroExtracao::SemVideo(_))));
+    // avcC e dados corrompidos não derrubam.
+    for i in 0..data.len() {
+        let mut d = data.clone();
+        d[i] ^= 0xFF;
+        let f = parse(&d);
+        let _ = recuperar_nao_referenciados(&d, &f, &mut Vec::new());
+        let _ = exportar_trilha(&d, &f, None, Some(0..1), &mut Vec::new());
+    }
+}

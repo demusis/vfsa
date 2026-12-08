@@ -1,7 +1,7 @@
 # Perfil embutido do VFSA. Formato descrito em indicios-edicao-isobmff.yaml.
 
 nome: Integridade estrutural (MP4/MOV/3GP)
-versao: "1.3"
+versao: "1.4"
 descricao: Verifica se o container está completo e bem formado.
 aplica_a: [ISO-BMFF]
 
@@ -35,10 +35,21 @@ regras:
     no: ftyp
     operador: existe
 
-  - nome: Presença do índice do filme (moov)
-    descricao: Sem moov o arquivo não é reproduzível; é o caso típico de gravação interrompida antes da finalização.
-    no: moov
-    operador: existe
+  - nome: Localização dos itens de imagem (HEIF/AVIF)
+    descricao: Em imagens HEIC/HEIF/AVIF, a caixa iloc diz onde está cada item (imagem, miniatura, Exif). Um trecho que passa do fim do arquivo indica arquivo truncado ou índice que não corresponde aos dados.
+    se_passa: Todos os itens localizados estão dentro do arquivo.
+    sem_diagnostico: [ISO-ITEM-FORA-DO-ARQUIVO, ISO-ILOC-INVALIDO]
+
+  - nome: Presença do índice do filme (moov) ou dos itens de imagem
+    descricao: Sem moov um vídeo não é reproduzível; é o caso típico de gravação interrompida antes da finalização. Imagens HEIC/HEIF/AVIF não têm moov e descrevem seus dados em meta/iloc.
+    grupo: ou
+    itens:
+      - nome: Índice do filme (moov)
+        no: moov
+        operador: existe
+      - nome: Itens de imagem (meta/iloc)
+        no: meta/iloc
+        operador: existe
 
   - nome: Presença de dados de mídia
     grupo: ou
@@ -50,6 +61,25 @@ regras:
         no: moof
         operador: existe
 
-  - nome: Presença de ao menos uma trilha
-    no: moov/trak
-    operador: existe
+  - nome: Presença de ao menos uma trilha ou item de imagem
+    grupo: ou
+    itens:
+      - nome: Trilha (moov/trak)
+        no: moov/trak
+        operador: existe
+      - nome: Item de imagem (meta/iinf/infe)
+        no: meta/iinf/infe
+        operador: existe
+
+  - nome: Regularidade da estrutura de GOP do vídeo
+    descricao: >
+      Compara cada GOP (trecho entre quadros-chave) com o padrão predominante
+      do fluxo de vídeo H.264/H.265. GOP de comprimento ou sequência de tipos
+      diferente ocorre em cortes e emendas feitos sem recodificação integral,
+      mas também em codificadores com detecção de mudança de cena, em
+      gravadores de CFTV (gravação por evento, troca de taxa de quadros) e em
+      transmissões. O último GOP, mais curto no fim da gravação, não é apontado.
+    nivel: info
+    se_passa: Todos os GOPs seguem o padrão predominante do fluxo, ou não há padrão definido.
+    se_falha: Há GOPs fora do padrão predominante do fluxo; examine os pontos indicados à luz da origem alegada do arquivo.
+    sem_diagnostico: [GOP-IRREGULAR]

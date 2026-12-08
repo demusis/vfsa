@@ -1,0 +1,65 @@
+# Perfil embutido do VFSA. Formato descrito em indicios-edicao-isobmff.yaml.
+
+nome: Integridade estrutural (PNG)
+versao: "1.0"
+descricao: Verifica a sequência de chunks de uma imagem PNG, os CRC e o fim do arquivo.
+aplica_a: [PNG]
+
+regras:
+  - nome: CRC dos chunks
+    descricao: Cada chunk PNG traz um CRC-32 do próprio tipo e conteúdo. CRC inválido indica que o chunk foi alterado depois de gravado, ou corrupção.
+    se_passa: O CRC de todos os chunks confere com o conteúdo.
+    se_falha: Há chunks cujo CRC não confere com o conteúdo.
+    sem_diagnostico: [PNG-CRC-INVALIDO]
+
+  - nome: IHDR como primeiro chunk
+    descricao: A norma exige o cabeçalho da imagem (IHDR, 13 bytes de dados) imediatamente depois da assinatura.
+    se_passa: O primeiro chunk é um IHDR de tamanho correto.
+    se_falha: O IHDR está ausente, fora do início ou com tamanho diferente de 13 bytes.
+    sem_diagnostico: [PNG-IHDR-AUSENTE, PNG-IHDR-TAMANHO]
+
+  - nome: Chunks truncados
+    descricao: Um chunk que declara mais bytes do que o arquivo contém indica cópia interrompida ou corte em posição arbitrária.
+    se_passa: Todos os chunks estão completos.
+    se_falha: Há chunk incompleto no fim do arquivo.
+    sem_diagnostico: [PNG-CHUNK-TRUNCADO]
+
+  - nome: Fim da imagem (IEND)
+    descricao: O chunk IEND marca o fim do arquivo PNG. Sua ausência indica arquivo incompleto.
+    se_passa: O arquivo termina com o chunk IEND.
+    se_falha: O arquivo não tem o chunk IEND.
+    sem_diagnostico: [PNG-IEND-AUSENTE]
+
+  - nome: Dados após o chunk IEND
+    descricao: Bytes depois do IEND não fazem parte da imagem. Podem ser conteúdo anexado (arquivo compactado, texto, outra imagem) ou sobras de gravação anterior; convém identificar o que são.
+    nivel: aviso
+    se_passa: O arquivo termina junto com o chunk IEND.
+    se_falha: Há dados depois do chunk IEND.
+    sem_diagnostico: [PNG-DADOS-APOS-IEND]
+
+  - nome: Chunks de imagem (IDAT) consecutivos
+    descricao: Os dados da imagem ficam em chunks IDAT que devem ser consecutivos. Outro chunk entre eles não é permitido pela norma e pode indicar edição manual da estrutura.
+    se_passa: Os chunks IDAT são consecutivos.
+    se_falha: Há chunk IDAT separado dos demais por outro tipo de chunk.
+    sem_diagnostico: [PNG-IDAT-NAO-CONSECUTIVOS]
+
+  - nome: Estrutura de chunks reconhecível
+    descricao: O tipo de cada chunk é formado por quatro letras. Outro conteúdo no lugar de um chunk indica estrutura corrompida ou dados que não são PNG.
+    se_passa: Todo o arquivo pôde ser lido como chunks.
+    se_falha: Em certo ponto o conteúdo deixou de ser reconhecível como chunk; o restante não foi interpretado.
+    sem_diagnostico: [PNG-CHUNK-TIPO-INVALIDO]
+
+  - nome: Chunks críticos desconhecidos
+    descricao: Chunks críticos não definidos pela norma impedem que decodificadores comuns exibam a imagem. Podem ser extensão proprietária ou esteganografia.
+    nivel: aviso
+    se_passa: Todos os chunks críticos são definidos pela norma PNG.
+    se_falha: Há chunk crítico de tipo não definido pela norma PNG.
+    sem_diagnostico: [PNG-CHUNK-CRITICO-DESCONHECIDO]
+
+  - nome: Presença dos dados da imagem
+    descricao: Uma imagem PNG válida tem ao menos um chunk IDAT.
+    nivel: aviso
+    se_passa: O arquivo tem chunk IDAT.
+    se_falha: O arquivo não tem chunk IDAT.
+    no: IDAT
+    operador: existe

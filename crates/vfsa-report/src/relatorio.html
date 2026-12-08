@@ -29,6 +29,11 @@
   .evidencias { margin: 1mm 0 0; padding: 0; list-style: none; }
   .arquivo + .arquivo { break-before: page; }
   .resumo td, .resumo th { font-size: 9pt; }
+  pre.hex { font: 8pt/1.3 Consolas, "Courier New", monospace; white-space: pre; margin: 1mm 0 2mm; padding: 1.5mm 2mm; border: 1px solid var(--linha); background: #fafafa; break-inside: avoid; overflow: hidden; }
+  figure.fig { margin: 3mm 0; break-inside: avoid; }
+  figure.fig svg { max-width: 100%; height: auto; }
+  figure.fig figcaption { font-size: 9.5pt; margin-top: 1mm; }
+  .parcial { border: 1.5px solid #000; padding: 1.5mm 3mm; font-weight: 600; margin: 0 0 3mm; }
   @media print { body { padding: 0; max-width: none; } a { color: inherit; text-decoration: none; } tr { break-inside: avoid; } }
   @page { size: A4; margin: 15mm; }
 </style>
@@ -44,8 +49,9 @@
   <tr><th>Número</th><td>{{ caso.numero or "—" }}</td></tr>
   <tr><th>Perito</th><td>{{ caso.perito or "—" }}</td></tr>
   <tr><th>Caso criado em (UTC)</th><td>{{ caso.criado_em }}</td></tr>
-  <tr><th>Arquivos no relatório</th><td>{{ total }}</td></tr>
+  <tr><th>Arquivos no relatório</th><td>{{ total }}{% if parcial %} de {{ parcial.total }} no caso{% endif %}</td></tr>
 </table>
+{% if parcial %}<p class="parcial">{{ parcial.texto }}</p>{% endif %}
 
 <h2>2. Método e condições da análise</h2>
 <p>Cada arquivo foi aberto somente para leitura. Foram calculados os resumos criptográficos SHA-512, SHA-256 e MD5, lida a
@@ -135,6 +141,21 @@ de origem conhecida. Não é uma probabilidade e não identifica a origem por si
   <tr><td class="mono">{{ x.offset }}</td><td class="num">{{ x.tamanho }}</td><td class="mono">{{ x.local or "—" }}</td><td>{{ x.observacao or "—" }}</td></tr>
   {% endfor %}
 </table>
+{% for x in a.anotacoes %}{% if x.trecho %}
+<p class="fraco" style="margin-bottom:0.5mm; break-after: avoid;">Anotação em {{ x.offset }} — {{ x.trecho.cabecalho }}</p>
+{% if x.trecho.hex %}<pre class="hex">{{ x.trecho.hex }}</pre>{% endif %}
+{% if x.trecho.rodape %}<p class="fraco">{{ x.trecho.rodape }}</p>{% endif %}
+{% endif %}{% endfor %}
+{% endif %}
+
+{% if a.figuras %}
+<h4>Figuras</h4>
+{% for f in a.figuras %}
+<figure class="fig">
+{{ f.svg|safe }}
+<figcaption><strong>Figura {{ f.n }} — {{ f.titulo }}</strong>{% if f.nota %}<br>{{ f.nota }}{% endif %}</figcaption>
+</figure>
+{% endfor %}
 {% endif %}
 
 {% for p in a.perfis %}

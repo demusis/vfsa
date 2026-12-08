@@ -414,10 +414,11 @@ pub enum Panel {
     Perfis,
     Grafico,
     Barra, // busca / ir para offset
+    Quadros,
 }
 
 impl Panel {
-    pub const TOTAL: usize = 9;
+    pub const TOTAL: usize = 10;
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

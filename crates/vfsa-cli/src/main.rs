@@ -1,4 +1,7 @@
+mod caso_cmd;
+mod extrair;
 mod lote;
+mod regressao;
 mod verificar;
 
 use std::io::{self, BufWriter, Write};
@@ -15,8 +18,19 @@ Uso:
   vfsa lote <arquivos e pastas>... --caso <pasta> [opções]
   vfsa assinatura criar <nome> <arquivos de referência>... [--descricao <texto>] [--substituir]
   vfsa assinatura listar
-  vfsa relatorio --caso <pasta> --saida <arquivo.html> [--pdf] [--so-achados]
+  vfsa relatorio --caso <pasta> --saida <arquivo.html> [--pdf] [--docx] [--so-achados] [--trechos-hex]
+                 [--sobrescrever]
+                 [--itens <prefixos de SHA-256, separados por vírgula>] [--filtro <texto no caminho>]
   vfsa comparar <arquivo A> <arquivo B> [--json]
+  vfsa regressao <pasta de amostras> --base <arquivo.json> [--gravar] [--recursivo]
+  vfsa extrair <arquivo> --offset <n> --tamanho <n> --saida <arquivo> [--json]
+  vfsa extrair <arquivo> --nao-referenciados --saida <arquivo.h264> [--json]
+  vfsa extrair <arquivo> --trilha [n] --saida <arquivo> [--json]
+  vfsa quadros <arquivo> [--json] [--csv <arquivo>]
+  vfsa caso reconferir --caso <pasta> [--json]
+  vfsa caso duplicados --caso <pasta>
+  vfsa caso datas --caso <pasta> [--csv <arquivo>]
+  vfsa datas <arquivo>...
 
   dump          Mostra a árvore estrutural do arquivo, com offsets e campos.
     --json        Saída em JSON (árvore completa e diagnósticos).
@@ -44,12 +58,57 @@ Uso:
                 hashes e evidências, e o registro de auditoria.
     --pdf         Também grava um PDF ao lado do HTML (usa o Microsoft Edge).
     --so-achados  Omite as regras que passaram.
+    --docx        Também grava um .docx (Word) ao lado do HTML, com o mesmo conteúdo;
+                  as figuras entram como tabela-resumo (o gráfico fica no HTML/PDF).
+    --trechos-hex Inclui, para cada anotação com intervalo, até 256 bytes em hex + ASCII,
+                  lidos do arquivo original (confere o tamanho e o SHA-256 registrados).
+    --sobrescrever Substitui o .docx e o .pdf de mesmo nome que já existam ao lado do HTML.
+    --itens <lista>  Só os itens cujo SHA-256 começa por um dos prefixos (mín. 4 caracteres).
+    --filtro <texto> Só os itens com o texto no caminho. Com --itens, vale a união.
+                  Sem seleção, todos entram; relatório parcial é indicado no texto e no registro.
 
   comparar      Compara a estrutura de dois arquivos: nós presentes só em um
                 deles e campos com valores diferentes. Código de saída 1 se
                 houver diferenças.
 
-  assinatura    Referências de origem: arquivos de origem conhecida (um
+  regressao     Confere uma pasta de amostras com um instantâneo gravado: formato,
+                SHA-256, resumo da árvore, diagnósticos e resultado das regras dos
+                perfis embutidos (sem MediaInfo). Código de saída 1 se houver
+                diferenças. A base não pode ficar dentro da pasta de amostras.
+    --base <arquivo.json>  Arquivo do instantâneo. Obrigatório.
+    --gravar      Grava (ou regrava) a base em vez de comparar.
+    --recursivo   Percorre também as subpastas.
+
+  extrair       Grava parte do arquivo para exame em outros programas e mostra o
+                SHA-256 da saída. A saída não pode ficar na pasta do arquivo
+                analisado (nem em subpasta dela) e nunca substitui um arquivo
+                existente. Números em decimal ou 0x….
+    --offset, --tamanho  Cópia crua do intervalo de bytes.
+    --nao-referenciados  Trechos do mdat (MP4/MOV) que o índice não referencia,
+                         convertidos em fluxo H.264/H.265 Annex B, com relatório
+                         por trecho. Zero unidades recuperadas não prova ausência
+                         de conteúdo residual.
+    --trilha [n]  Trilha de vídeo H.264/H.265 (a primeira, sem n) como Annex B.
+
+  quadros       Sequência de quadros (I/P/B) e estrutura de GOP de cada fluxo de
+                vídeo H.264/H.265, com os GOPs que destoam do padrão.
+    --csv <arquivo>  Grava a sequência completa de quadros (separador ';').
+
+  caso reconferir  Recalcula os hashes de cada item do caso e compara com os
+                guardados na análise: íntegro, alterado, ausente ou erro de
+                leitura. Registra na auditoria. Código de saída 1 se algum item
+                não estiver íntegro.
+    --json        Saída em JSON.
+  caso duplicados  Itens de conteúdo idêntico (mesmo SHA-256) em caminhos diferentes.
+  caso datas    Linha do tempo do caso: as datas declaradas nos arquivos e as do
+                sistema de arquivos, ordenadas. Itens analisados por versão
+                anterior aparecem como \"reanalisar para obter datas\" (rode o lote).
+    --csv <arquivo>  Grava a linha do tempo (separador ';').
+
+  datas         Datas declaradas em arquivos avulsos (sem caso), com a referência
+                de fuso, e as incoerências entre elas.
+
+  assinatura   Referências de origem: arquivos de origem conhecida (um
                 equipamento, um aplicativo) com os quais o lote compara a
                 estrutura de cada arquivo analisado.
     --biblioteca <pasta>  Pasta das referências (padrão: %APPDATA%\\VFSA\\assinaturas).
@@ -68,6 +127,11 @@ fn main() -> ExitCode {
         Some((cmd, resto)) if cmd == "assinatura" => lote::assinatura(resto),
         Some((cmd, resto)) if cmd == "relatorio" => lote::relatorio(resto),
         Some((cmd, resto)) if cmd == "comparar" => lote::comparar(resto),
+        Some((cmd, resto)) if cmd == "regressao" => regressao::executar(resto),
+        Some((cmd, resto)) if cmd == "extrair" => extrair::extrair(resto),
+        Some((cmd, resto)) if cmd == "quadros" => extrair::quadros(resto),
+        Some((cmd, resto)) if cmd == "caso" => caso_cmd::caso(resto),
+        Some((cmd, resto)) if cmd == "datas" => caso_cmd::datas(resto),
         Some((cmd, _)) if !matches!(cmd.as_str(), "--help" | "-h" | "ajuda") => uso(&format!("Comando desconhecido: {cmd}")),
         _ => {
             println!("{USO}");

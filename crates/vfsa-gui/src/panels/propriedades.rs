@@ -10,7 +10,7 @@ use crate::app::{active_doc, AppState};
 use crate::document::{format_offset, format_size, Panel};
 
 pub fn ui(ui: &mut Ui, st: &mut AppState) {
-    let AppState { entries, active, prefs, .. } = st;
+    let AppState { entries, active, prefs, editor_perfil, .. } = st;
     let hex = prefs.hex;
     let Some(doc) = active_doc(entries, *active) else {
         sem_documento(ui);
@@ -19,6 +19,7 @@ pub fn ui(ui: &mut Ui, st: &mut AppState) {
     let loaded = doc.loaded.clone();
     let reveal = doc.take_reveal(Panel::Propriedades);
     let sel = doc.selection.clone();
+    let formato = loaded.parsed.format.clone();
 
     let Some(no) = sel.node.and_then(|id| loaded.node(id)) else {
         match &sel.range {
@@ -54,6 +55,14 @@ pub fn ui(ui: &mut Ui, st: &mut AppState) {
         ui.label(RichText::new(format!("{} bytes", no.header_size)).font(mono()));
         ui.end_row();
     });
+    ui.menu_button("Criar regra…", |ui| {
+        for (rotulo, existe) in [("Criar regra: este nó deve existir", true), ("Criar regra: este nó não deve existir", false)] {
+            if ui.button(rotulo).on_hover_text("Abre o editor de perfis com a regra pré-preenchida").clicked() {
+                editor_perfil.adicionar_regra(crate::editor_perfil::regra_de_no(no, existe), &formato);
+                ui.close();
+            }
+        }
+    });
     ui.separator();
 
     if no.fields.is_empty() {
@@ -78,6 +87,7 @@ pub fn ui(ui: &mut Ui, st: &mut AppState) {
         }
     }
     let mut clicado = None;
+    let mut criar = None;
     tabela
         .header(ALTURA_LINHA, |mut h| {
             for t in ["Nome", "Valor", "Nota", "Offset", "Tamanho"] {
@@ -114,12 +124,22 @@ pub fn ui(ui: &mut Ui, st: &mut AppState) {
                 row.col(|ui| {
                     ui.label(RichText::new(format_size(f.size)).font(mono()));
                 });
-                if row.response().clicked() {
+                let resp = row.response();
+                if resp.clicked() {
                     clicado = Some(i as u32);
                 }
+                resp.context_menu(|ui| {
+                    if ui.button("Criar regra a partir deste campo…").clicked() {
+                        criar = Some(i);
+                        ui.close();
+                    }
+                });
             });
         });
     if let Some(i) = clicado {
         doc.select_field(no.id, i, Panel::Propriedades);
+    }
+    if let Some(r) = criar.and_then(|i| crate::editor_perfil::regra_de_campo(no, i)) {
+        editor_perfil.adicionar_regra(r, &formato);
     }
 }

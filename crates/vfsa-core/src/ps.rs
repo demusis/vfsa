@@ -90,6 +90,7 @@ pub fn parse(data: &[u8]) -> ParsedFile {
     let mut ultimo_scr: Option<u64> = None;
     let mut ultimo_tempo: HashMap<u8, u64> = HashMap::new();
     let mut codecs: HashMap<u8, Codec> = HashMap::new();
+    let mut contextos: HashMap<u8, nal::Contexto> = HashMap::new();
 
     if data.starts_with(b"IMKH") {
         let n = (IMKH as usize).min(len);
@@ -222,7 +223,7 @@ pub fn parse(data: &[u8]) -> ParsedFile {
                         let (ini, fim) = (off + header as u64, off + size as u64);
                         if let Some(c) = codecs.get(&id).copied().or_else(|| nal::detectar_annex_b(data, ini, fim)) {
                             codecs.insert(id, c);
-                            children = nal::annex_b(data, ini, fim, c);
+                            children = nal::annex_b_com(data, ini, fim, c, nal::MAX_POR_AMOSTRA, contextos.entry(id).or_default());
                         }
                     }
                 }

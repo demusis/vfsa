@@ -11,8 +11,13 @@ mod buscas;
 mod caso_ui;
 mod comparacao;
 mod document;
+mod editor_perfil;
+mod extrair_ui;
 mod grafico;
+mod grupo_ui;
 mod panels;
+mod perfis_lembrados;
+mod reconferir_ui;
 mod search;
 mod tabela_lote;
 

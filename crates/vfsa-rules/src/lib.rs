@@ -10,10 +10,12 @@
 
 mod avaliar;
 mod carga;
+mod escrita;
 pub mod mediaconch;
 mod seletor;
 
 pub use avaliar::{avaliar, Documento, Estado, Evidencia, Resultado};
+pub use escrita::{escrever, ItemTexto, PerfilTexto, RegraTexto, TipoTeste};
 pub use seletor::Padrao;
 
 use regex::Regex;
@@ -248,6 +250,12 @@ pub fn embutidos() -> Vec<Perfil> {
         include_str!("../perfis/integridade-jpeg.yaml"),
         include_str!("../perfis/integridade-ts.yaml"),
         include_str!("../perfis/integridade-ps.yaml"),
+        include_str!("../perfis/indicios-edicao-png.yaml"),
+        include_str!("../perfis/integridade-png.yaml"),
+        include_str!("../perfis/indicios-edicao-flac.yaml"),
+        include_str!("../perfis/integridade-flac.yaml"),
+        include_str!("../perfis/integridade-amr.yaml"),
+        include_str!("../perfis/integridade-adts.yaml"),
     ]
         .iter()
         .map(|t| Perfil::de_yaml(t).expect("perfil embutido inválido"))

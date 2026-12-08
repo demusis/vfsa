@@ -269,7 +269,7 @@ fn perfil_invalido_e_erro_explicito() {
 #[test]
 fn perfis_embutidos_carregam_e_avaliam() {
     let perfis = embutidos();
-    assert_eq!(perfis.len(), 15);
+    assert_eq!(perfis.len(), 21);
     // Perfis de outros formatos não se aplicam a um arquivo ISO-BMFF.
     for p in &perfis[2..] {
         let r = avaliar(p, &Documento { arquivo: &arquivo(), fatos: None });
@@ -277,7 +277,7 @@ fn perfis_embutidos_carregam_e_avaliam() {
     }
     let (a, f) = (arquivo(), fatos());
     let r = avaliar(&perfis[0], &Documento { arquivo: &a, fatos: Some(&f) });
-    assert_eq!(r.filhos.len(), 15);
+    assert_eq!(r.filhos.len(), 16);
     // "Adobe Premiere" em udta e a trilha com data divergente são apontados
     assert_eq!(r.filhos[0].estado, Estado::Aviso);
     assert!(r.filhos[0].evidencias[0].texto.contains("Adobe Premiere"));
@@ -336,4 +336,67 @@ fn importa_politica_do_mediaconch() {
     assert!(mediaconch::importar("<outra/>").unwrap_err().0.contains("<policy>"));
     assert!(mediaconch::importar("<policy><rule name='r' tracktype='Video' value='X' operator='~'>1</rule></policy>").unwrap_err().0.contains("operador '~'"));
     assert!(mediaconch::importar("<policy").is_err());
+}
+
+fn perfil_embutido(nome: &str) -> Perfil {
+    embutidos().into_iter().find(|p| p.nome == nome).unwrap_or_else(|| panic!("perfil '{nome}' não encontrado"))
+}
+
+fn estados(nome: &str, dados: &[u8]) -> Vec<Estado> {
+    let arquivo = vfsa_core::parse(dados);
+    avaliar(&perfil_embutido(nome), &Documento { arquivo: &arquivo, fatos: None }).filhos.iter().map(|f| f.estado).collect()
+}
+
+#[test]
+fn perfis_de_png_flac_amr_e_adts() {
+    // PNG com CRC zerado (inválido), texto Software de editor, tIME e dados após o IEND.
+    let chunk = |t: &[u8; 4], d: &[u8]| [(d.len() as u32).to_be_bytes().to_vec(), t.to_vec(), d.to_vec(), vec![0; 4]].concat();
+    let png = [
+        vec![0x89, b'P', b'N', b'G', 13, 10, 26, 10],
+        chunk(b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0]),
+        chunk(b"tEXt", b"Software\0Adobe Photoshop 25.0"),
+        chunk(b"tIME", &[0x07, 0xE8, 1, 2, 3, 4, 5]),
+        chunk(b"IDAT", &[1, 2, 3]),
+        chunk(b"IEND", &[]),
+        vec![9; 5],
+    ]
+    .concat();
+    let e = estados("Integridade estrutural (PNG)", &png);
+    assert_eq!(e[0], Estado::Falha); // CRC
+    assert_eq!(e[4], Estado::Aviso); // dados após IEND
+    assert_eq!(e[8], Estado::Passa); // há IDAT
+    let e = estados("Indícios de edição ou reprocessamento (PNG)", &png);
+    assert_eq!((e[0], e[2], e[4], e[5]), (Estado::Aviso, Estado::Info, Estado::Info, Estado::Aviso));
+    assert_eq!(e[1], Estado::NaoAplicavel); // sem campo Comment
+    let r = avaliar(&perfil_embutido("Indícios de edição ou reprocessamento (PNG)"), &Documento { arquivo: &vfsa_core::parse(&png), fatos: None });
+    assert!(r.filhos[0].evidencias[0].texto.contains("Adobe Photoshop"));
+
+    // FLAC mínimo: marca, STREAMINFO e bloco de comentários com fornecedor de editor conhecido.
+    let corpo = |tipo: u8, ultimo: bool, c: &[u8]| [vec![tipo | if ultimo { 0x80 } else { 0 }, 0, 0, c.len() as u8], c.to_vec()].concat();
+    let vendor = b"Lavf62.12.101";
+    let comentarios = [(vendor.len() as u32).to_le_bytes().to_vec(), vendor.to_vec(), 0u32.to_le_bytes().to_vec()].concat();
+    let flac = [b"fLaC".to_vec(), corpo(0, false, &[0; 34]), corpo(4, true, &comentarios)].concat();
+    let e = estados("Integridade estrutural (FLAC)", &flac);
+    assert_eq!((e[0], e[1]), (Estado::Passa, Estado::Passa));
+    assert_eq!(e[6], Estado::Aviso); // nenhum quadro
+    let e = estados("Indícios de edição ou reprocessamento (FLAC)", &flac);
+    assert_eq!((e[0], e[2]), (Estado::Aviso, Estado::Info));
+
+    // AMR e ADTS: perfis se aplicam e passam em arquivos íntegros.
+    let mut amr = b"#!AMR\n".to_vec();
+    for _ in 0..3 {
+        amr.push(0x3C);
+        amr.extend([0x20; 31]);
+    }
+    assert!(estados("Integridade estrutural (AMR)", &amr).iter().all(|s| *s == Estado::Passa));
+    assert!(estados("Integridade estrutural (AMR)", &amr[..amr.len() - 3]).contains(&Estado::Falha));
+    let quadro = || {
+        let mut v = vec![0xFF, 0xF1, 0x50, 0x80, 0x19, 0x1F, 0xFC];
+        v.resize(200, 0x21);
+        v
+    };
+    let adts = [quadro(), quadro(), quadro()].concat();
+    assert!(estados("Integridade e continuidade (AAC bruto, ADTS)", &adts).iter().all(|s| *s == Estado::Passa));
+    // Perfil de outro formato não se aplica.
+    assert!(estados("Integridade estrutural (PNG)", &adts).is_empty());
 }

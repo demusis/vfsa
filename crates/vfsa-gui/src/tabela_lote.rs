@@ -5,7 +5,7 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
-use vfsa_batch::{rotulo_estado, Analise, COLUNAS_RESUMO};
+use vfsa_batch::{rotulo_estado, Analise, GrupoDuplicado, COLUNAS_RESUMO};
 use vfsa_rules::Estado;
 
 use crate::app::tamanho_humano;
@@ -21,6 +21,8 @@ pub enum Coluna {
     Sha256,
     /// Nº de anotações que o caso guarda para o SHA-256 do arquivo.
     Anotacoes,
+    /// "duplicado de N": outros itens do caso com o mesmo SHA-256.
+    Duplicado,
     Resumo(usize),
     Erros,
     Avisos,
@@ -39,6 +41,7 @@ impl Coluna {
             Coluna::Sha512 => "SHA-512".into(),
             Coluna::Sha256 => "SHA-256".into(),
             Coluna::Anotacoes => "Anotações".into(),
+            Coluna::Duplicado => "Duplicado".into(),
             Coluna::Resumo(i) => COLUNAS_RESUMO[*i].0.into(),
             Coluna::Erros => "Erros de estrutura".into(),
             Coluna::Avisos => "Avisos de estrutura".into(),
@@ -52,6 +55,7 @@ impl Coluna {
     pub fn ajuda(&self) -> Option<&'static str> {
         match self {
             Coluna::Referencia => Some(AVISO_PROXIMIDADE),
+            Coluna::Duplicado => Some("Itens do caso com conteúdo idêntico (mesmo SHA-256) em outros caminhos. Passe o mouse sobre a célula para ver os caminhos."),
             Coluna::Grupo => Some("Arquivos com o mesmo identificador têm exatamente a mesma sequência de nós."),
             Coluna::Perfil(_) => Some("Estado do perfil e contagem de falhas/indícios/observações."),
             Coluna::Estado => Some("Pior estado entre os perfis aplicados; \"Erro\" quando o arquivo não pôde ser lido."),
@@ -68,6 +72,7 @@ impl Coluna {
             Coluna::Tamanho => 80.0,
             Coluna::Sha512 | Coluna::Sha256 => 100.0,
             Coluna::Anotacoes => 80.0,
+            Coluna::Duplicado => 100.0,
             Coluna::Resumo(_) => 100.0,
             Coluna::Erros | Coluna::Avisos => 70.0,
             Coluna::Grupo => 110.0,
@@ -83,7 +88,7 @@ pub const AVISO_PROXIMIDADE: &str =
 
 /// Todas as colunas, na ordem de exibição.
 pub fn todas(perfis: &[String]) -> Vec<Coluna> {
-    let mut v = vec![Coluna::Estado, Coluna::Arquivo, Coluna::Formato, Coluna::Tamanho, Coluna::Sha512, Coluna::Sha256, Coluna::Anotacoes];
+    let mut v = vec![Coluna::Estado, Coluna::Arquivo, Coluna::Formato, Coluna::Tamanho, Coluna::Sha512, Coluna::Sha256, Coluna::Anotacoes, Coluna::Duplicado];
     v.extend((0..COLUNAS_RESUMO.len()).map(Coluna::Resumo));
     v.extend([Coluna::Erros, Coluna::Avisos, Coluna::Grupo, Coluna::Referencia]);
     v.extend(perfis.iter().cloned().map(Coluna::Perfil));
@@ -144,7 +149,7 @@ pub fn texto(a: &Analise, c: &Coluna) -> String {
         Coluna::Sha512 => a.sha512.chars().take(12).collect(),
         Coluna::Sha256 => a.sha256.chars().take(12).collect(),
         // Depende do caso aberto: preenchida por `panels::lote` com `anotacoes_io::texto_contagem`.
-        Coluna::Anotacoes => String::new(),
+        Coluna::Anotacoes | Coluna::Duplicado => String::new(),
         Coluna::Resumo(i) => a.resumo.get(COLUNAS_RESUMO[*i].0).cloned().unwrap_or_default(),
         Coluna::Erros => a.erros.to_string(),
         Coluna::Avisos => a.avisos.to_string(),
@@ -202,7 +207,7 @@ pub fn chave(a: &Analise, c: &Coluna) -> Option<Chave> {
         Coluna::Tamanho => Some(Chave::Num(a.tamanho as f64)),
         Coluna::Sha512 => txt(&a.sha512),
         Coluna::Sha256 => txt(&a.sha256),
-        Coluna::Anotacoes => None,
+        Coluna::Anotacoes | Coluna::Duplicado => None,
         Coluna::Resumo(_) => {
             let t = texto(a, c);
             match numero(&t) {
@@ -258,6 +263,30 @@ pub struct Params {
     pub ordem: Option<(Coluna, bool)>,
     pub agrupar: bool,
     pub visiveis: Vec<Coluna>,
+    /// Mostra só os itens com conteúdo idêntico ao de outro item do caso.
+    pub so_duplicados: bool,
+}
+
+/// Para cada item que tem duplicados, os caminhos dos outros itens de mesmo conteúdo.
+pub type Duplicados = HashMap<String, Vec<String>>;
+
+/// Mapa caminho -> outros caminhos de mesmo conteúdo, a partir dos grupos de `Caso::duplicados`.
+pub fn mapa_duplicados(grupos: &[GrupoDuplicado]) -> Duplicados {
+    let mut m = Duplicados::new();
+    for g in grupos {
+        for c in &g.caminhos {
+            m.insert(c.clone(), g.caminhos.iter().filter(|o| *o != c).cloned().collect());
+        }
+    }
+    m
+}
+
+/// Texto da coluna "Duplicado": "duplicado de N" (N = outros itens de mesmo conteúdo).
+pub fn texto_duplicado(dups: &Duplicados, caminho: &str) -> String {
+    match dups.get(caminho) {
+        Some(o) if !o.is_empty() => format!("duplicado de {}", o.len()),
+        _ => String::new(),
+    }
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -288,10 +317,14 @@ pub fn casa_filtro(a: &Analise, filtro_minusculo: &str, visiveis: &[Coluna]) -> 
         || a.caminho.to_lowercase().contains(filtro_minusculo)
 }
 
-pub fn calcular(analises: &[Analise], p: &Params) -> Ordem {
+pub fn calcular(analises: &[Analise], p: &Params, dups: &Duplicados) -> Ordem {
     let f = p.filtro.trim().to_lowercase();
     let mut linhas: Vec<usize> = (0..analises.len())
-        .filter(|&i| p.categorias[categoria(&analises[i])] && casa_filtro(&analises[i], &f, &p.visiveis))
+        .filter(|&i| {
+            p.categorias[categoria(&analises[i])]
+                && (!p.so_duplicados || dups.contains_key(&analises[i].caminho))
+                && casa_filtro(&analises[i], &f, &p.visiveis)
+        })
         .collect();
     let chaves: Option<Vec<Option<Chave>>> = p.ordem.as_ref().map(|(c, _)| analises.iter().map(|a| chave(a, c)).collect());
     let crescente = p.ordem.as_ref().is_none_or(|o| o.1);
@@ -362,8 +395,13 @@ mod tests {
         Resultado { nome: nome.into(), descricao: String::new(), estado, resultado: String::new(), detalhe: String::new(), evidencias: vec![], filhos: vec![], alternativas: false }
     }
 
+    /// Sem duplicados: a maioria dos testes não os usa.
+    fn calcular(a: &[Analise], p: &Params) -> Ordem {
+        super::calcular(a, p, &Duplicados::new())
+    }
+
     fn params(ordem: Option<(Coluna, bool)>, agrupar: bool) -> Params {
-        Params { filtro: String::new(), categorias: [true; 6], ordem, agrupar, visiveis: todas(&[]) }
+        Params { filtro: String::new(), categorias: [true; 6], ordem, agrupar, visiveis: todas(&[]), so_duplicados: false }
     }
 
     fn nomes(a: &[Analise], o: &Ordem) -> Vec<String> {
@@ -503,6 +541,28 @@ mod tests {
         assert!(calcular(&a, &p).linhas.is_empty());
         p.filtro = "prova".into(); // caminho
         assert_eq!(calcular(&a, &p).linhas, [0]);
+    }
+
+    #[test]
+    fn marcacao_e_filtro_de_duplicados() {
+        let grupos = vec![
+            GrupoDuplicado { sha256: "aa".into(), caminhos: vec!["/p/a".into(), "/p/b".into(), "/p/c".into()] },
+            GrupoDuplicado { sha256: "bb".into(), caminhos: vec!["/p/d".into(), "/p/e".into()] },
+        ];
+        let m = mapa_duplicados(&grupos);
+        assert_eq!(m.len(), 5);
+        assert_eq!(m["/p/a"], ["/p/b", "/p/c"]);
+        assert_eq!(texto_duplicado(&m, "/p/a"), "duplicado de 2");
+        assert_eq!(texto_duplicado(&m, "/p/e"), "duplicado de 1");
+        assert_eq!(texto_duplicado(&m, "/p/x"), "");
+        // Filtro "só duplicados".
+        let a = vec![analise("a", ""), analise("b", ""), analise("z", "")];
+        let m = mapa_duplicados(&[GrupoDuplicado { sha256: "aa".into(), caminhos: vec![a[0].caminho.clone(), a[1].caminho.clone()] }]);
+        let mut p = params(None, false);
+        assert_eq!(super::calcular(&a, &p, &m).linhas, [0, 1, 2]);
+        p.so_duplicados = true;
+        assert_eq!(super::calcular(&a, &p, &m).linhas, [0, 1]);
+        assert!(super::calcular(&a, &p, &Duplicados::new()).linhas.is_empty());
     }
 
     #[test]

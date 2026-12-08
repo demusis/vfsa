@@ -37,10 +37,12 @@ pub enum Tab {
     Mensagens,
     Anotacoes,
     Lote,
+    Quadros,
+    LinhaTempo,
 }
 
 impl Tab {
-    pub const TODAS: [Tab; 11] = [
+    pub const TODAS: [Tab; 13] = [
         Tab::Explorador,
         Tab::Estrutura,
         Tab::Lote,
@@ -49,9 +51,11 @@ impl Tab {
         Tab::Perfis,
         Tab::MediaInfo,
         Tab::Grafico,
+        Tab::Quadros,
         Tab::Comparar,
         Tab::Mensagens,
         Tab::Anotacoes,
+        Tab::LinhaTempo,
     ];
 
     pub fn titulo(self) -> &'static str {
@@ -67,6 +71,8 @@ impl Tab {
             Tab::Mensagens => "Mensagens",
             Tab::Anotacoes => "Anotações",
             Tab::Lote => "Lote",
+            Tab::Quadros => "Quadros",
+            Tab::LinhaTempo => "Linha do tempo",
         }
     }
 }
@@ -195,6 +201,8 @@ pub struct AppState {
     pub perfis_filtro: [bool; 5],
     /// Mostrar também os perfis que não se aplicam ao formato do arquivo.
     pub perfis_mostrar_na: bool,
+    /// Editor de perfis (janela própria).
+    pub editor_perfil: crate::editor_perfil::EstadoEditor,
     pub mi_ui: EstadoMediaInfo,
     /// Estado do painel "Gráficos" (por documento).
     pub grafico: panels::grafico::EstadoGrafico,
@@ -212,6 +220,12 @@ pub struct AppState {
     pub assin: crate::caso_ui::EstadoAssinaturas,
     /// Aba a focar no próximo quadro (pedida por um painel).
     pub focar_aba: Option<Tab>,
+    /// Aba "Quadros" (sequência de quadros e GOP, por documento).
+    pub quadros: panels::quadros::EstadoQuadros,
+    /// Extração de bytes, trechos não referenciados e trilhas.
+    pub extrair: crate::extrair_ui::EstadoExtracao,
+    /// Arquivo da lista de perfis lembrados e a última lista gravada nele.
+    pub perfis_lembrados: Option<(PathBuf, Vec<PathBuf>)>,
 }
 
 pub fn active_doc(entries: &mut [Entry], active: Option<u64>) -> Option<&mut Document> {
@@ -250,6 +264,7 @@ impl AppState {
             erros_perfil: Vec::new(),
             perfis_filtro: [true; 5],
             perfis_mostrar_na: false,
+            editor_perfil: Default::default(),
             mi_ui: EstadoMediaInfo { filtro: String::new(), cache: None },
             grafico: Default::default(),
             comparar: Default::default(),
@@ -260,6 +275,9 @@ impl AppState {
             lote: crate::caso_ui::EstadoLote::novo(),
             assin: crate::caso_ui::EstadoAssinaturas::novo(),
             focar_aba: None,
+            quadros: Default::default(),
+            extrair: Default::default(),
+            perfis_lembrados: None,
         };
         if let Some(e) = erro_buscas {
             st.erro("Buscas salvas", e);
@@ -283,6 +301,44 @@ impl AppState {
             match avaliacao::carregar_perfil(&c) {
                 Ok(p) => self.adicionar_perfil(p, Some(c)),
                 Err(e) => self.erros_perfil.push(e),
+            }
+        }
+    }
+
+    /// Arquivos dos perfis carregados do disco, na ordem da lista.
+    fn origens_dos_perfis(&self) -> Vec<PathBuf> {
+        self.perfis.iter().filter_map(|p| p.origem.clone()).collect()
+    }
+
+    /// Recarrega os perfis lembrados da sessão anterior e passa a lembrar os atuais.
+    fn lembrar_perfis(&mut self) {
+        let Some(arq) = crate::perfis_lembrados::caminho_padrao() else { return };
+        let (existem, sumiram): (Vec<PathBuf>, Vec<PathBuf>) = crate::perfis_lembrados::ler(&arq).into_iter().partition(|p| p.is_file());
+        self.carregar_perfis(existem);
+        if !sumiram.is_empty() {
+            let lista: Vec<String> = sumiram.iter().map(|p| format!("• {}", p.display())).collect();
+            self.erro(
+                "Perfis lembrados",
+                format!("Estes perfis da sessão anterior não foram encontrados e deixam de ser lembrados:\n{}", lista.join("\n")),
+            );
+        }
+        // Lista vazia como "gravada" força regravar se algum perfil sumiu ou falhou.
+        let gravada = if sumiram.is_empty() { self.origens_dos_perfis() } else { Vec::new() };
+        self.perfis_lembrados = Some((arq, gravada));
+    }
+
+    /// Grava a lista de perfis do disco quando ela muda (carregar, remover, salvar no editor).
+    fn sincronizar_perfis_lembrados(&mut self) {
+        let atual = self.origens_dos_perfis();
+        let Some((arq, gravada)) = &mut self.perfis_lembrados else { return };
+        if *gravada == atual {
+            return;
+        }
+        match crate::perfis_lembrados::gravar(arq, &atual) {
+            Ok(()) => *gravada = atual,
+            Err(e) => {
+                self.perfis_lembrados = None;
+                self.erro("Perfis lembrados", format!("{e}\nOs perfis carregados não serão lembrados na próxima sessão."));
             }
         }
     }
@@ -593,6 +649,7 @@ impl AppState {
     /// Exige o SHA-256 pronto; o ponto de partida do diálogo nunca é a pasta da evidência.
     pub fn salvar_anotacoes(&mut self, id: u64) -> bool {
         let dir = self.dir_anotacoes.clone().or_else(pasta_documentos);
+        let protegidos = self.protegidos(&[]);
         let Some(doc) = active_doc(&mut self.entries, Some(id)) else { return false };
         let (Some(sha), Some(sha512)) = (doc.sha256().map(str::to_owned), doc.sha512().map(str::to_owned)) else { return false };
         let (nome, arq) = montar_arquivo(doc, sha, sha512);
@@ -603,8 +660,16 @@ impl AppState {
         if let Some(d) = dir {
             dlg = dlg.set_directory(d);
         }
-        let Some(destino) = dlg.save_file() else { return false };
-        match std::fs::write(&destino, arq.para_json()) {
+        let Some(escolhido) = dlg.save_file() else { return false };
+        // Mesma política das demais saídas: nunca na pasta (ou subpasta) de uma evidência.
+        let destino = match vfsa_batch::saida::destino_permitido(&protegidos, &escolhido) {
+            Ok(d) => d,
+            Err(e) => {
+                self.erro("Destino recusado", e);
+                return false;
+            }
+        };
+        match vfsa_batch::saida::gravar_bytes(&destino, arq.para_json().as_bytes(), true) {
             Ok(()) => {
                 doc.anotacoes_sujas = false;
                 doc.onde = Onde::Arquivo(destino.file_name().map_or_else(|| destino.display().to_string(), |n| n.to_string_lossy().into_owned()));
@@ -612,7 +677,7 @@ impl AppState {
                 true
             }
             Err(e) => {
-                self.erro("Erro ao salvar anotações", format!("Não foi possível gravar {}:\n{e}", destino.display()));
+                self.erro("Erro ao salvar anotações", e);
                 false
             }
         }
@@ -792,7 +857,7 @@ pub fn layout_padrao() -> DockState<Tab> {
     let [topo, _base] = tree.split_below(
         NodeIndex::root(),
         0.62,
-        vec![Tab::Hex, Tab::Perfis, Tab::MediaInfo, Tab::Grafico, Tab::Comparar, Tab::Mensagens, Tab::Anotacoes],
+        vec![Tab::Hex, Tab::Perfis, Tab::MediaInfo, Tab::Grafico, Tab::Quadros, Tab::Comparar, Tab::Mensagens, Tab::Anotacoes, Tab::LinhaTempo],
     );
     let [centro, _esq] = tree.split_left(topo, 0.22, vec![Tab::Explorador]);
     let _ = tree.split_right(centro, 0.68, vec![Tab::Propriedades]);
@@ -827,6 +892,8 @@ impl TabViewer for Visualizador<'_> {
             Tab::Mensagens => panels::mensagens::ui(ui, self.st),
             Tab::Anotacoes => panels::anotacoes::ui(ui, self.st),
             Tab::Lote => panels::lote::ui(ui, self.st),
+            Tab::Quadros => panels::quadros::ui(ui, self.st),
+            Tab::LinhaTempo => panels::linha_tempo::ui(ui, self.st),
         }
     }
 
@@ -847,6 +914,7 @@ pub struct VfsaApp {
     /// Saída já confirmada pelo usuário: a próxima solicitação de fechar passa.
     saida_confirmada: bool,
     ajuda: crate::ajuda::Ajuda,
+    captura: Option<(std::path::PathBuf, std::time::Instant, bool)>,
 }
 
 impl VfsaApp {
@@ -868,17 +936,28 @@ impl VfsaApp {
         for p in vfsa_rules::embutidos() {
             st.adicionar_perfil(p, None);
         }
+        st.lembrar_perfis();
         st.recarregar_biblioteca();
         // `--ajuda` abre o programa já no guia de uso, e `--ajuda=<tópico>` em um
         // tópico dele; os demais argumentos são arquivos.
         let mut ajuda = crate::ajuda::Ajuda::nova();
+        // `--aba=<título>` abre com essa aba à frente; `--captura=<arquivo.bmp>`
+        // grava uma imagem da janela depois de alguns segundos e encerra (para
+        // conferir telas sem interagir com o computador).
+        let mut captura = None;
         for a in args {
-            match a.to_str().and_then(|s| s.strip_prefix("--ajuda")) {
-                Some(topico) => ajuda.abrir(topico.trim_start_matches('=')),
-                None => st.abrir(&cc.egui_ctx, a),
+            let texto = a.to_str().unwrap_or("");
+            if let Some(topico) = texto.strip_prefix("--ajuda") {
+                ajuda.abrir(topico.trim_start_matches('='));
+            } else if let Some(destino) = texto.strip_prefix("--captura=") {
+                captura = Some((std::path::PathBuf::from(destino), std::time::Instant::now(), false));
+            } else if let Some(nome) = texto.strip_prefix("--aba=") {
+                st.focar_aba = Tab::TODAS.into_iter().find(|t| t.titulo().eq_ignore_ascii_case(nome) || t.titulo().to_lowercase().starts_with(&nome.to_lowercase()));
+            } else {
+                st.abrir(&cc.egui_ctx, a);
             }
         }
-        VfsaApp { dock: layout_padrao(), st, tema_aplicado: None, titulo: String::new(), saida_confirmada: false, ajuda }
+        VfsaApp { dock: layout_padrao(), st, tema_aplicado: None, titulo: String::new(), saida_confirmada: false, ajuda, captura }
     }
 
     fn escolher_arquivos(&mut self, ctx: &egui::Context) {
@@ -927,7 +1006,7 @@ impl VfsaApp {
         }
     }
 
-    /// Janela "Salvar busca atual": pede o nome e grava em `%APPDATA%\VFSAuscas.json`.
+    /// Janela "Salvar busca atual": pede o nome e grava em `%APPDATA%/VFSA/buscas.json`.
     fn janela_salvar_busca(&mut self, ctx: &egui::Context) {
         let Some((mut nome, mut erro)) = self.st.buscas.dialogo.take() else { return };
         let (modo, consulta) = (self.st.barra.modo, self.st.barra.consulta.clone());
@@ -1125,6 +1204,34 @@ impl VfsaApp {
         self.st.dialogos.extend(manter);
     }
 
+    /// Atende `--captura`: pede a imagem da janela, grava em BMP e encerra.
+    fn capturar(&mut self, ctx: &egui::Context) {
+        let Some((destino, inicio, pedida)) = &mut self.captura else { return };
+        ctx.request_repaint();
+        if *pedida || inicio.elapsed().as_secs() < 4 {
+            return;
+        }
+        *pedida = true;
+        self.saida_confirmada = true;
+        let (destino, ctx2) = (destino.clone(), ctx.clone());
+        ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::ScreenshotCallback::new(move |img| {
+            let [w, h] = img.resolution();
+            let mut bmp = Vec::with_capacity(54 + w * h * 4);
+            bmp.extend_from_slice(b"BM");
+            bmp.extend_from_slice(&((54 + w * h * 4) as u32).to_le_bytes());
+            bmp.extend_from_slice(&[0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0]);
+            bmp.extend_from_slice(&(w as i32).to_le_bytes());
+            bmp.extend_from_slice(&(-(h as i32)).to_le_bytes());
+            bmp.extend_from_slice(&[1, 0, 32, 0]);
+            bmp.extend_from_slice(&[0; 24]);
+            for p in img.pixels() {
+                bmp.extend_from_slice(&[p.b(), p.g(), p.r(), 255]);
+            }
+            let _ = std::fs::write(&destino, bmp);
+            ctx2.send_viewport_cmd(egui::ViewportCommand::Close);
+        })));
+    }
+
     /// Foca a aba pedida por um painel, reabrindo-a se estiver fechada.
     fn focar_aba_pedida(&mut self) {
         let Some(tab) = self.st.focar_aba.take() else { return };
@@ -1244,7 +1351,7 @@ impl VfsaApp {
             ui.menu_button("Caso", |ui| {
                 let ocupado = self.st.lote.em_andamento();
                 let aberto = self.st.lote.caso.is_some();
-                let dica = "Aguarde ou cancele a análise em lote em andamento.";
+                let dica = "Aguarde ou cancele o trabalho em andamento (análise, reconferência, comparação ou extração).";
                 if ui.add_enabled(!ocupado, egui::Button::new("Novo caso…")).on_disabled_hover_text(dica).clicked() {
                     ui.close();
                     self.st.novo_caso_dialogo();
@@ -1261,11 +1368,26 @@ impl VfsaApp {
                 let pode_rel = aberto && !ocupado && !self.st.lote.analises.is_empty() && !self.st.lote.gerando_relatorio();
                 if ui.add_enabled(pode_rel, egui::Button::new("Gerar relatório…")).clicked() {
                     ui.close();
-                    self.st.lote.form_relatorio = Some((false, false));
+                    self.st.lote.form_relatorio = Some(Default::default());
                 }
                 if ui.add_enabled(aberto, egui::Button::new("Ver auditoria…")).clicked() {
                     ui.close();
                     self.st.abrir_auditoria();
+                }
+                ui.separator();
+                let pode_reconferir = aberto && !ocupado && !self.st.lote.analises.is_empty();
+                if ui
+                    .add_enabled(pode_reconferir, egui::Button::new("Reconferir hashes…"))
+                    .on_hover_text("Recalcula os hashes dos itens do caso e compara com os guardados na análise.")
+                    .on_disabled_hover_text(dica)
+                    .clicked()
+                {
+                    ui.close();
+                    self.st.reconferir_hashes(&ctx);
+                }
+                if ui.button("Linha do tempo").on_hover_text("Datas declaradas pelos arquivos do caso (ou do arquivo ativo, sem caso aberto).").clicked() {
+                    ui.close();
+                    self.st.focar_aba = Some(Tab::LinhaTempo);
                 }
             });
             ui.menu_button("Assinaturas", |ui| {
@@ -1282,6 +1404,7 @@ impl VfsaApp {
                     self.st.recarregar_biblioteca();
                 }
             });
+            ui.menu_button("Ferramentas", |ui| crate::extrair_ui::menu(ui, &mut self.st));
             ui.menu_button("Exibir", |ui| {
                 ui.label(RichText::new("Tema").weak());
                 ui.radio_value(&mut self.st.prefs.escuro, false, "Claro");
@@ -1296,6 +1419,7 @@ impl VfsaApp {
                     ui.close();
                     self.escolher_perfis();
                 }
+                crate::editor_perfil::menu(ui, &mut self.st);
                 ui.separator();
                 let mut remover = None;
                 for p in self.st.perfis.iter_mut() {
@@ -1581,6 +1705,7 @@ pub fn tamanho_humano(b: u64) -> String {
 impl eframe::App for VfsaApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.capturar(&ctx);
 
         if self.tema_aplicado != Some(self.st.prefs.escuro) {
             ctx.set_theme(if self.st.prefs.escuro { egui::ThemePreference::Dark } else { egui::ThemePreference::Light });
@@ -1655,6 +1780,9 @@ impl eframe::App for VfsaApp {
         self.janela_salvar_busca(&ctx);
         self.ajuda.janela(&ctx);
         crate::caso_ui::janelas(&ctx, &mut self.st);
+        crate::extrair_ui::janelas(&ctx, &mut self.st);
+        crate::editor_perfil::janela(&ctx, &mut self.st);
+        self.st.sincronizar_perfis_lembrados();
         self.focar_aba_pedida();
 
         // Aviso visual ao arrastar arquivos sobre a janela.

@@ -6,11 +6,13 @@ pub mod explorador;
 pub mod grafico;
 pub mod estrutura;
 pub mod hex;
+pub mod linha_tempo;
 pub mod lote;
 pub mod mediainfo;
 pub mod mensagens;
 pub mod perfis;
 pub mod propriedades;
+pub mod quadros;
 
 use eframe::egui::{self, Color32, FontId, Painter, Pos2, Ui};
 use vfsa_core::Severity;

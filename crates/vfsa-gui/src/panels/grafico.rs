@@ -86,7 +86,7 @@ fn fmt_x(x: f64, eixo: Eixo, hex: bool) -> String {
 
 pub fn ui(ui: &mut Ui, st: &mut AppState) {
     let ids: Vec<u64> = st.entries.iter().map(|e| e.id()).collect();
-    let AppState { entries, active, grafico, prefs, .. } = st;
+    let AppState { entries, active, grafico, prefs, lote, .. } = st;
     grafico.docs.retain(|k, _| ids.contains(k));
     let hex = prefs.hex;
     let Some(doc) = active_doc(entries, *active) else {
@@ -94,6 +94,10 @@ pub fn ui(ui: &mut Ui, st: &mut AppState) {
         return;
     };
     let loaded: Arc<Loaded> = doc.loaded.clone();
+    // "Adicionar ao relatório…": caso aberto e arquivo ativo pertencente a ele (mesmo SHA-256).
+    let sha_doc = doc.sha256().map(str::to_string);
+    let no_caso = lote.caso.is_some() && sha_doc.as_ref().is_some_and(|s| lote.analises.iter().any(|a| a.sha256.eq_ignore_ascii_case(s)));
+    let nome_arquivo = doc.loaded.evidence.path.display().to_string();
     if formato_desconhecido(&loaded) {
         aviso_formato_desconhecido(ui);
         return;
@@ -270,6 +274,7 @@ pub fn ui(ui: &mut Ui, st: &mut AppState) {
 
     // --- resumo ---
     let mut ciclo: Option<bool> = None; // Some(true) regressões, Some(false) saltos
+    let mut figura = false;
     ui.horizontal_wrapped(|ui| {
         if ocupado {
             ui.spinner();
@@ -313,7 +318,31 @@ pub fn ui(ui: &mut Ui, st: &mut AppState) {
                 });
             }
         }
+        if analise.estat.is_some() {
+            ui.separator();
+            let r = ui.add_enabled(no_caso, egui::Button::new("Adicionar ao relatório…").small());
+            let r = r.on_hover_text("Guarda este gráfico no caso (série reduzida a 5.000 pontos, preservando picos) para o relatório. Com \"Diferença entre consecutivos\", regressões e saltos ficam destacados.");
+            if r.on_disabled_hover_text("Exige um caso aberto que contenha o arquivo ativo (e o cálculo do SHA-256 concluído).").clicked() {
+                figura = true;
+            }
+        }
     });
+    if figura {
+        let destaques: Vec<usize> = if diff_atual { analise.regressoes.iter().chain(analise.saltos.iter()).copied().collect() } else { Vec::new() };
+        let (pontos_fig, destacados) = crate::caso_ui::figura_da_serie(&analise.pontos, esc.eixo, &destaques);
+        let rotulo_y = if diff_atual { format!("Δ {}", chave_atual.1) } else { chave_atual.1.clone() };
+        lote.form_figura = Some(crate::caso_ui::FormFigura {
+            sha256: sha_doc.clone().unwrap_or_default(),
+            arquivo: nome_arquivo.clone(),
+            titulo: format!("{} — {}", esc.no, rotulo_y),
+            nota: String::new(),
+            rotulo_x: esc.eixo.rotulo().to_string(),
+            rotulo_y,
+            pontos: pontos_fig,
+            destacados,
+            total_original: analise.pontos.len(),
+        });
+    }
 
     // Seleção atual: índice na série e offset de referência para o ciclo.
     let pontos = &analise.pontos;

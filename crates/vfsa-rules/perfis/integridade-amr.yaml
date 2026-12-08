@@ -1,0 +1,40 @@
+# Perfil embutido do VFSA. Formato descrito em indicios-edicao-isobmff.yaml.
+
+nome: Integridade estrutural (AMR)
+versao: "1.0"
+descricao: Verifica o cabeçalho e a sequência de quadros de um arquivo AMR (narrowband ou wideband).
+aplica_a: [AMR]
+
+regras:
+  - nome: Cabeçalho AMR reconhecido
+    descricao: O arquivo começa por uma marca de texto (#!AMR ou #!AMR-WB) que define a variante do codec.
+    se_passa: O arquivo tem cabeçalho AMR.
+    se_falha: O cabeçalho AMR não foi encontrado.
+    no: cabecalho
+    operador: existe
+
+  - nome: Quadro final truncado
+    descricao: Um último quadro incompleto indica gravação ou cópia interrompida, ou corte feito em posição arbitrária do arquivo.
+    se_passa: Todos os quadros estão completos.
+    se_falha: O último quadro está incompleto.
+    sem_diagnostico: [AMR-QUADRO-TRUNCADO]
+
+  - nome: Tipos de quadro válidos
+    descricao: O tipo de quadro (FT) determina o tamanho de cada quadro. Tipo reservado indica perda de sincronismo, dados que não são AMR ou corrupção; o restante do arquivo deixa de ser interpretável.
+    se_passa: Todos os quadros têm tipo definido pela norma.
+    se_falha: Há quadro de tipo reservado; a leitura foi interrompida nesse ponto.
+    sem_diagnostico: [AMR-MODO-RESERVADO]
+
+  - nome: Bits de preenchimento nulos
+    descricao: Os bits de preenchimento do byte de cabeçalho de cada quadro devem ser zero. Valor diferente de zero aparece em escritores não conformes ou quando a leitura perdeu o sincronismo.
+    nivel: aviso
+    se_passa: Todos os bits de preenchimento são zero.
+    se_falha: Há quadros com bits de preenchimento diferentes de zero.
+    sem_diagnostico: [AMR-PREENCHIMENTO-NAO-NULO]
+
+  - nome: Taxa de bits constante ao longo do arquivo
+    descricao: A taxa de bits pode variar em codificação adaptativa, mas muitos gravadores usam taxa fixa. Mudança no meio do arquivo é uma observação, não um defeito; o resumo de modos mostra quantos quadros há de cada tipo.
+    nivel: info
+    se_passa: Todos os quadros de fala usam o mesmo modo.
+    se_falha: O modo de codificação muda ao longo do arquivo.
+    sem_diagnostico: [AMR-MODO-MUDA]

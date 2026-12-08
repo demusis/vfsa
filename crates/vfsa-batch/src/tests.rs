@@ -328,3 +328,376 @@ fn comparacao_estrutural() {
     assert_eq!((c.formato_a.as_str(), c.formato_b.as_str(), c.nos_pareados), ("ISO-BMFF", "RIFF", 0));
     assert_eq!((c.contar(Tipo::SoEmA), c.contar(Tipo::SoEmB)), (3, 1));
 }
+
+fn eventos(caso: &Caso, nome: &str) -> Vec<serde_json::Value> {
+    caso.auditoria().unwrap().into_iter().filter(|e| e.evento == nome).map(|e| e.detalhe).collect()
+}
+
+#[test]
+fn caso_de_esquema_antigo_abre_e_ganha_datas_ao_reanalisar() {
+    let t = Tmp::nova("migra");
+    let arq = t.arquivo("ev/a.mp4", &mp4(b"isom", "VideoHandler", true, 1));
+    let m = motor(vec![]);
+    let analise = m.analisar(&arq);
+    // Caso como o criavam as versões anteriores: só as quatro tabelas do esquema 1.
+    let dir = t.0.join("caso");
+    std::fs::create_dir_all(&dir).unwrap();
+    {
+        let c = rusqlite::Connection::open(dir.join("caso.sqlite")).unwrap();
+        c.execute_batch(
+            "CREATE TABLE meta (chave TEXT PRIMARY KEY, valor TEXT NOT NULL);
+             CREATE TABLE itens (ordem INTEGER PRIMARY KEY AUTOINCREMENT, caminho TEXT NOT NULL UNIQUE, chave_analise TEXT NOT NULL, adicionado_em TEXT NOT NULL);
+             CREATE TABLE analises (chave_analise TEXT PRIMARY KEY, json TEXT NOT NULL);
+             CREATE TABLE auditoria (id INTEGER PRIMARY KEY AUTOINCREMENT, quando TEXT NOT NULL, evento TEXT NOT NULL, detalhe TEXT NOT NULL);",
+        )
+        .unwrap();
+        let meta = serde_json::to_string(&Meta { nome: "Antigo".into(), ..Default::default() }).unwrap();
+        c.execute("INSERT INTO meta VALUES ('caso', ?1), ('esquema', '1')", [meta]).unwrap();
+        c.execute("INSERT INTO analises VALUES (?1, ?2)", [&analise.sha256, &serde_json::to_string(&analise).unwrap()]).unwrap();
+        c.execute("INSERT INTO itens (caminho, chave_analise, adicionado_em) VALUES (?1, ?2, 'x')", [&analise.caminho, &analise.sha256]).unwrap();
+    }
+    let caso = Caso::abrir(&dir).unwrap();
+    assert_eq!(caso.meta().unwrap().nome, "Antigo");
+    assert_eq!(caso.analises().unwrap().len(), 1);
+    // Item sem datas guardadas: aparece como "reanalisar", não como vazio.
+    let l = caso.linha_do_tempo().unwrap();
+    assert!(l.entradas.is_empty());
+    assert_eq!(l.sem_datas, vec![analise.caminho.clone()]);
+    assert_eq!(caso.datas_do_item(&analise.caminho).unwrap(), None);
+    assert!(caso.figuras().unwrap().is_empty());
+    assert!(caso.duplicados().unwrap().is_empty());
+    drop(caso);
+    // Abrir de novo não falha (as tabelas novas já existem).
+    let mut caso = Caso::abrir(&dir).unwrap();
+
+    // Reexecutar o lote reaproveita a análise e obtém as datas.
+    let vistos = Mutex::new(Vec::new());
+    executar(&mut caso, &m, &[arq.clone()], &|p| vistos.lock().unwrap().push(p), &AtomicBool::new(false)).unwrap();
+    assert!(vistos.lock().unwrap()[0].reaproveitada);
+    let l = caso.linha_do_tempo().unwrap();
+    assert!(l.sem_datas.is_empty());
+    let rotulos: Vec<&str> = l.entradas.iter().map(|e| e.data.rotulo.as_str()).collect();
+    assert!(rotulos.contains(&"Criação do filme (mvhd)") && rotulos.contains(&"Modificação no sistema de arquivos"), "{rotulos:?}");
+    // Ordenada por instante; as sem instante (mvhd zerado) no fim.
+    let instantes: Vec<Option<i64>> = l.entradas.iter().map(|e| e.data.instante).collect();
+    let primeiro_none = instantes.iter().position(Option::is_none).unwrap();
+    assert!(instantes[..primeiro_none].windows(2).all(|w| w[0] <= w[1]) && instantes[primeiro_none..].iter().all(Option::is_none));
+    let csv = datas::csv(&l);
+    assert_eq!(csv.trim_start_matches('\u{FEFF}').lines().count(), l.entradas.len() + 1);
+}
+
+#[test]
+fn reconferencia_de_hashes_e_duplicados() {
+    let t = Tmp::nova("reconf");
+    let conteudo = mp4(b"isom", "VideoHandler", true, 1);
+    let integro = t.arquivo("ev/integro.mp4", &conteudo);
+    let copia = t.arquivo("ev/copia.mp4", &conteudo);
+    let alterado = t.arquivo("ev/alterado.mp4", &mp4(b"isom", "VideoHandler", true, 2));
+    let sumira = t.arquivo("ev/sumira.mp4", &mp4(b"isom", "VideoHandler", true, 3));
+    let nunca = t.0.join("ev/nunca.mp4");
+    let dir = t.0.join("caso");
+    let mut caso = Caso::criar(&dir, "T", "1", "P").unwrap();
+    let nao = AtomicBool::new(false);
+    executar(&mut caso, &motor(vec![]), &[integro.clone(), copia.clone(), alterado.clone(), sumira.clone(), nunca], &|_| {}, &nao).unwrap();
+
+    let dup = caso.duplicados().unwrap();
+    assert_eq!(dup.len(), 1);
+    assert_eq!(dup[0].sha256, util::sha256_hex(&conteudo));
+    let normal = |p: &PathBuf| std::path::absolute(p).unwrap().display().to_string();
+    assert_eq!(dup[0].caminhos, vec![normal(&integro), normal(&copia)]);
+
+    let novo = mp4(b"isom", "VideoHandler", true, 9);
+    std::fs::write(&alterado, [&novo[..], b"x"].concat()).unwrap();
+    std::fs::remove_file(&sumira).unwrap();
+    // Uma pasta no lugar do arquivo: erro de leitura.
+    let pasta = t.0.join("ev/pasta.mp4");
+    std::fs::create_dir_all(&pasta).unwrap();
+    let mut falsa = caso.analises().unwrap()[0].clone();
+    falsa.caminho = pasta.display().to_string();
+    falsa.sha256 = "0".repeat(64);
+    caso.gravar(&[falsa]).unwrap();
+    let antes = caso.analises().unwrap();
+
+    let vistos = Mutex::new(0);
+    let r = reconferir(&caso, &|_| *vistos.lock().unwrap() += 1, &nao).unwrap();
+    assert_eq!(*vistos.lock().unwrap(), 6);
+    assert!(!r.cancelada);
+    use crate::reconferir::Situacao;
+    let de = |p: &Path| &r.itens.iter().find(|i| Path::new(&i.caminho) == p).unwrap().situacao;
+    assert_eq!(de(&integro), &Situacao::Integro);
+    assert_eq!(de(&copia), &Situacao::Integro);
+    assert_eq!(de(&sumira), &Situacao::Ausente);
+    assert_eq!(de(&t.0.join("ev/nunca.mp4")), &Situacao::SemReferencia);
+    assert!(matches!(de(&pasta), Situacao::ErroDeLeitura { .. }));
+    match de(&alterado) {
+        Situacao::Alterado { sha256_antigo, sha256_novo, tamanho_antigo, tamanho_novo, modificado_em, hashes_divergentes } => {
+            assert_eq!(sha256_novo, &util::sha256_hex(&[&novo[..], b"x"].concat()));
+            assert_ne!(sha256_antigo, sha256_novo);
+            assert_eq!((*tamanho_antigo, *tamanho_novo), (novo.len() as u64, novo.len() as u64 + 1));
+            assert!(modificado_em.is_some());
+            assert_eq!(hashes_divergentes, &["SHA-512", "SHA-256", "MD5"]);
+        }
+        s => panic!("{s:?}"),
+    }
+    let s = r.resumo();
+    assert_eq!((s.integros, s.alterados, s.ausentes, s.erros_de_leitura, s.sem_referencia), (2, 1, 1, 1, 1));
+    // Os resultados guardados não mudam.
+    assert_eq!(caso.analises().unwrap(), antes);
+    let ev = eventos(&caso, "hashes_reconferidos");
+    assert_eq!(ev.len(), 1);
+    assert_eq!(ev[0]["alterados"], 1);
+    assert_eq!(ev[0]["nao_integros"].as_array().unwrap().len(), 4);
+
+    // Cancelada antes de começar: nada conferido, e o registro diz isso.
+    let r = reconferir(&caso, &|_| {}, &AtomicBool::new(true)).unwrap();
+    assert!(r.cancelada && r.itens.is_empty());
+}
+
+/// Caixa com versão/flags zerados, duas datas de 32 bits e `resto` bytes zerados.
+fn cabecalho(tipo: &[u8; 4], criacao: u32, modificacao: u32, resto: usize) -> Vec<u8> {
+    bx(tipo, &[&[0u8; 4][..], &criacao.to_be_bytes(), &modificacao.to_be_bytes(), &vec![0; resto]].concat())
+}
+
+#[test]
+fn datas_de_mp4_e_incoerencias() {
+    use crate::datas::{datas_do_arquivo, incoerencias, DatasDoSistema, Fonte, Fuso, Papel, TipoIncoerencia};
+    const T: i64 = 1_767_268_800; // 2026-01-01T12:00:00Z
+    let mac = |u: i64| (u + 2_082_844_800) as u32;
+    let mvhd = cabecalho(b"mvhd", mac(T), 0, 88);
+    let tkhd = cabecalho(b"tkhd", mac(T + 100), mac(T - 50), 72);
+    let chave = b"com.apple.quicktime.creationdate";
+    let keys = bx(b"keys", &[&[0u8, 0, 0, 0, 0, 0, 0, 1][..], &((chave.len() + 8) as u32).to_be_bytes(), b"mdta", chave].concat());
+    let item = bx(b"data", &[&[0u8, 0, 0, 1, 0, 0, 0, 0][..], b"2026-01-01T09:00:00"].concat());
+    let ilst = bx(b"ilst", &[&((item.len() + 8) as u32).to_be_bytes()[..], &[0, 0, 0, 1], &item].concat());
+    let meta = bx(b"meta", &[hdlr(b"mdta", ""), keys, ilst].concat());
+    let day = bx(b"\xA9day", &[&[0u8, 24, 0x55, 0xC4][..], b"2026-01-01T09:00:00-0300"].concat());
+    let moov = bx(b"moov", &[mvhd, bx(b"trak", &tkhd), bx(b"udta", &day), meta].concat());
+    let arquivo = vfsa_core::parse(&[bx(b"ftyp", b"isom\0\0\0\0isom"), moov, bx(b"mdat", &[0; 8])].concat());
+
+    let sistema = DatasDoSistema { criacao: Some(T + 10_000), modificacao: Some(T - 1000) };
+    let d = datas_do_arquivo(&arquivo, &sistema);
+    let por = |r: &str| d.iter().position(|x| x.rotulo == r).unwrap_or_else(|| panic!("{r} ausente em {:?}", d.iter().map(|x| &x.rotulo).collect::<Vec<_>>()));
+    let mc = &d[por("Criação do filme (mvhd)")];
+    assert_eq!((mc.instante, mc.fuso, mc.offset, mc.caminho.as_str(), mc.campo.as_str()), (Some(T), Fuso::Utc, Some(40), "moov/mvhd", "creation_time"));
+    assert_eq!(mc.texto, (mac(T)).to_string());
+    let mm = &d[por("Modificação do filme (mvhd)")];
+    assert!(mm.nao_preenchida && mm.instante.is_none());
+    let cd = &d[por("Metadado de data (com.apple.quicktime.creationdate)")];
+    assert_eq!((cd.papel, cd.fuso, cd.instante, cd.texto.as_str()), (Papel::Criacao, Fuso::Local, Some(T - 3 * 3600), "2026-01-01T09:00:00"));
+    let dia = &d[por("Metadado de data (©day)")];
+    assert_eq!((dia.fuso, dia.instante), (Fuso::Deslocamento(-180), Some(T)));
+    assert_eq!(d.iter().filter(|x| x.fonte == Fonte::SistemaDeArquivos).count(), 2);
+
+    let inc = incoerencias(&d, T + 1_000_000);
+    let tipos = |t: TipoIncoerencia| inc.iter().filter(|i| i.tipo == t).collect::<Vec<_>>();
+    let np = tipos(TipoIncoerencia::NaoPreenchida);
+    assert_eq!(np.len(), 1);
+    assert!(np[0].informativa && np[0].datas == [por("Modificação do filme (mvhd)")]);
+    let div = tipos(TipoIncoerencia::Divergencia);
+    assert_eq!(div.len(), 1, "{inc:#?}");
+    assert_eq!(div[0].datas, [por("Criação do filme (mvhd)"), por("Criação da trilha (tkhd)")]);
+    assert!(div[0].texto.contains("100 s"));
+    let fuso = tipos(TipoIncoerencia::ProvavelFuso);
+    assert_eq!(fuso.len(), 1);
+    assert!(fuso[0].informativa && fuso[0].texto.contains("3 h"));
+    let cm = tipos(TipoIncoerencia::CriacaoAposModificacao);
+    assert_eq!(cm.len(), 2);
+    assert!(cm.iter().any(|i| !i.informativa && i.datas == [por("Criação da trilha (tkhd)"), por("Modificação da trilha (tkhd)")]));
+    assert!(cm.iter().any(|i| i.informativa && i.texto.contains("copiado")));
+    // Posteriores à modificação no sistema de arquivos: as datas internas em UTC
+    // e a ©day com fuso; a creationdate em hora local fica dentro da margem de fuso.
+    let pos: Vec<usize> = tipos(TipoIncoerencia::PosteriorAoSistema).iter().map(|i| i.datas[0]).collect();
+    assert_eq!(pos, [por("Criação do filme (mvhd)"), por("Criação da trilha (tkhd)"), por("Modificação da trilha (tkhd)"), por("Metadado de data (©day)")]);
+    assert!(tipos(TipoIncoerencia::NoFuturo).is_empty());
+    // No futuro em relação ao momento da análise.
+    let fut = incoerencias(&d, T - 3600);
+    let futuras: Vec<usize> = fut.iter().filter(|i| i.tipo == TipoIncoerencia::NoFuturo).map(|i| i.datas[0]).collect();
+    assert!(futuras.contains(&por("Criação da trilha (tkhd)")) && !futuras.contains(&por("Metadado de data (com.apple.quicktime.creationdate)")));
+}
+
+#[test]
+fn datas_de_jpeg_com_exif_e_fuso() {
+    use crate::datas::{datas_internas, incoerencias, Fuso, Papel, TipoIncoerencia};
+    let ent = |tag: u16, tipo: u16, count: u32, valor: u32| [&tag.to_le_bytes()[..], &tipo.to_le_bytes(), &count.to_le_bytes(), &valor.to_le_bytes()].concat();
+    let mut tiff = [&b"II\x2A\x00"[..], &8u32.to_le_bytes()].concat();
+    // IFD0 em 8: DateTime e ponteiro do ExifIFD; dados em 38.
+    tiff.extend(2u16.to_le_bytes());
+    tiff.extend(ent(0x0132, 2, 20, 38));
+    tiff.extend(ent(0x8769, 4, 1, 58));
+    tiff.extend(0u32.to_le_bytes());
+    tiff.extend(b"2026:12:07 15:00:00\0");
+    // ExifIFD em 58: DateTimeOriginal, OffsetTimeOriginal e SubSecTimeOriginal; dados em 100.
+    tiff.extend(3u16.to_le_bytes());
+    tiff.extend(ent(0x9003, 2, 20, 100));
+    tiff.extend(ent(0x9011, 2, 7, 120));
+    tiff.extend(ent(0x9291, 2, 4, u32::from_le_bytes(*b"123\0")));
+    tiff.extend(0u32.to_le_bytes());
+    tiff.extend(b"2026:12:07 14:17:05\0");
+    tiff.extend(b"-03:00\0");
+    let corpo = [&b"Exif\0\0"[..], &tiff].concat();
+    let jpeg = [&[0xFF, 0xD8, 0xFF, 0xE1][..], &((corpo.len() + 2) as u16).to_be_bytes(), &corpo, &[0xFF, 0xD9]].concat();
+    let d = datas_internas(&vfsa_core::parse(&jpeg));
+    assert_eq!(d.len(), 2, "{d:#?}");
+    let original = d.iter().find(|x| x.campo == "DateTimeOriginal").unwrap();
+    assert_eq!((original.papel, original.fuso, original.offset), (Papel::Captura, Fuso::Deslocamento(-180), Some(12 + 100)));
+    assert_eq!(original.instante_texto(), "2026-12-07T17:17:05Z");
+    assert_eq!(original.texto, "2026:12:07 14:17:05");
+    assert!(original.nota.contains("OffsetTimeOriginal (-03:00)") && original.nota.contains("SubSecTimeOriginal: 123"), "{}", original.nota);
+    let dt = d.iter().find(|x| x.campo == "DateTime").unwrap();
+    assert_eq!((dt.papel, dt.fuso, dt.caminho.as_str()), (Papel::Modificacao, Fuso::Local, "APP1/IFD0"));
+    assert_eq!(dt.instante_texto(), "2026-12-07 15:00:00 (local)");
+    assert_eq!(dt.conjunto, original.conjunto);
+    // Captura às 17:17 UTC e alteração às 15:00 sem fuso: dentro da margem de fuso, sem incoerência.
+    let inc = incoerencias(&d, 1_900_000_000);
+    assert!(inc.iter().all(|i| i.tipo != TipoIncoerencia::CriacaoAposModificacao), "{inc:#?}");
+}
+
+#[test]
+fn comparacao_com_grupo() {
+    use crate::comparar::Tipo;
+    use crate::grupo::{comparar_com_grupo, comparar_itens};
+    let p = |b: &[u8]| vfsa_core::parse(b);
+    let alvo = p(&mp4(b"isom", "VideoHandler", false, 1));
+    let (m1, m2, m3) = (p(&mp4(b"mp42", "Core Media Video", false, 2)), p(&mp4(b"mp42", "Core Media Video", false, 3)), p(&mp4(b"isom", "Core Media Video", false, 4)));
+    let g = comparar_com_grupo(&alvo, &[("m1", &m1), ("m2", &m2), ("m3", &m3)]);
+    assert_eq!((g.membros.len(), g.membros_ignorados, g.contra_todos, g.limitada), (3, 0, 1, false));
+    let resumo: Vec<_> = g.diferencas.iter().map(|d| (d.tipo, d.caminho.as_str(), d.campo.as_str(), d.membros.len(), d.homogeneo, d.consenso.as_deref())).collect();
+    assert_eq!(
+        resumo,
+        [
+            // O alvo destoa do grupo inteiro, e o grupo é homogêneo nesse ponto.
+            (Tipo::CampoDiferente, "moov/trak/mdia/hdlr", "name", 3, true, Some("Core Media Video")),
+            // Diferença parcial: um membro tem a mesma marca do alvo.
+            (Tipo::CampoDiferente, "ftyp", "major_brand", 2, false, Some("mp42")),
+        ]
+    );
+    assert_eq!(g.diferencas[1].valores, [("mp42".to_string(), 2), ("isom".to_string(), 1)]);
+    assert_eq!(g.diferencas[1].membros, [0, 1]);
+    assert!(g.diferencas[0].intervalo_alvo.is_some());
+
+    // Limite de membros.
+    let muitos: Vec<(&str, &vfsa_core::ParsedFile)> = (0..grupo::MAX_MEMBROS + 2).map(|_| ("m", &m1)).collect();
+    let g = comparar_com_grupo(&alvo, &muitos);
+    assert_eq!((g.membros.len(), g.membros_ignorados), (grupo::MAX_MEMBROS, 2));
+
+    // A partir do caso: reabre os itens; arquivo ausente e caminho estranho dão erro claro.
+    let t = Tmp::nova("grupo");
+    let arqs: Vec<PathBuf> = [mp4(b"isom", "VideoHandler", false, 1), mp4(b"mp42", "Core Media Video", false, 2), mp4(b"mp42", "Core Media Video", false, 3)]
+        .iter()
+        .enumerate()
+        .map(|(i, c)| t.arquivo(&format!("ev/{i}.mp4"), c))
+        .collect();
+    let mut caso = Caso::criar(&t.0.join("caso"), "T", "1", "P").unwrap();
+    executar(&mut caso, &motor(vec![]), &arqs, &|_| {}, &AtomicBool::new(false)).unwrap();
+    let c = |p: &PathBuf| std::path::absolute(p).unwrap().display().to_string();
+    let g = comparar_itens(&caso, &c(&arqs[0]), &[c(&arqs[1]), c(&arqs[2])]).unwrap();
+    assert_eq!((g.contra_todos, g.diferencas.len()), (2, 2));
+    assert_eq!(eventos(&caso, "comparacao_de_grupo").len(), 1);
+    assert!(comparar_itens(&caso, &c(&arqs[0]), &["C:/outro.mp4".into()]).unwrap_err().0.contains("não é item do caso"));
+    assert!(comparar_itens(&caso, &c(&arqs[0]), &[c(&arqs[0])]).unwrap_err().0.contains("ao menos um membro"));
+    std::fs::remove_file(&arqs[2]).unwrap();
+    assert!(comparar_itens(&caso, &c(&arqs[0]), &[c(&arqs[1]), c(&arqs[2])]).unwrap_err().0.contains("não foi encontrado"));
+}
+
+#[test]
+fn figuras_no_caso() {
+    let t = Tmp::nova("figuras");
+    let dir = t.0.join("caso");
+    let caso = Caso::criar(&dir, "T", "1", "P").unwrap();
+    let f = Figura { id: 0, sha256: "abc".into(), titulo: "Tamanho dos quadros".into(), nota: "GOP 30".into(), rotulo_x: "quadro".into(), rotulo_y: "bytes".into(), pontos: vec![(0.0, 10.5), (1.0, -2.0), (2.0, 3.25)], destacados: vec![2] };
+    let id = caso.adicionar_figura(&f).unwrap();
+    let id2 = caso.adicionar_figura(&Figura { titulo: "Outra".into(), ..f.clone() }).unwrap();
+    assert_ne!(id, id2);
+    drop(caso);
+    let caso = Caso::abrir(&dir).unwrap();
+    let todas = caso.figuras().unwrap();
+    assert_eq!(todas[0], Figura { id, ..f.clone() });
+    assert_eq!(todas[1].titulo, "Outra");
+
+    assert!(caso.adicionar_figura(&Figura { pontos: vec![(0.0, 0.0); MAX_PONTOS + 1], ..f.clone() }).unwrap_err().0.contains("5000"));
+    assert!(caso.adicionar_figura(&Figura { pontos: vec![(0.0, 0.0); MAX_PONTOS], destacados: vec![], ..f.clone() }).is_ok());
+    assert!(caso.adicionar_figura(&Figura { destacados: vec![3], ..f.clone() }).is_err());
+    assert!(caso.adicionar_figura(&Figura { pontos: vec![(f64::NAN, 1.0)], destacados: vec![], ..f.clone() }).is_err());
+
+    assert!(caso.remover_figura(id).unwrap());
+    assert!(!caso.remover_figura(id).unwrap());
+    assert_eq!(caso.figuras().unwrap().len(), 2);
+    assert_eq!(eventos(&caso, "figura_adicionada").len(), 3);
+    assert_eq!(eventos(&caso, "figura_removida").len(), 1);
+}
+
+#[test]
+fn offset_time_valido_com_data_vazia_nao_e_ilegivel() {
+    let ent = |tag: u16, tipo: u16, count: u32, valor: u32| [&tag.to_le_bytes()[..], &tipo.to_le_bytes(), &count.to_le_bytes(), &valor.to_le_bytes()].concat();
+    let mut tiff = [&b"II\x2A\x00"[..], &8u32.to_le_bytes()].concat();
+    // IFD0 em 8: DateTime vazio (dados em 38) e ponteiro do ExifIFD (58).
+    tiff.extend(2u16.to_le_bytes());
+    tiff.extend(ent(0x0132, 2, 20, 38));
+    tiff.extend(ent(0x8769, 4, 1, 58));
+    tiff.extend(0u32.to_le_bytes());
+    tiff.extend(b"    :  :     :  :  \0");
+    // ExifIFD em 58: OffsetTime (dados em 76).
+    tiff.extend(1u16.to_le_bytes());
+    tiff.extend(ent(0x9010, 2, 7, 76));
+    tiff.extend(0u32.to_le_bytes());
+    tiff.extend(b"+09:00\0");
+    let corpo = [&b"Exif\0\0"[..], &tiff].concat();
+    let jpeg = [&[0xFF, 0xD8, 0xFF, 0xE1][..], &((corpo.len() + 2) as u16).to_be_bytes(), &corpo, &[0xFF, 0xD9]].concat();
+    let d = crate::datas::datas_internas(&vfsa_core::parse(&jpeg));
+    let dt = d.iter().find(|x| x.campo == "DateTime").unwrap_or_else(|| panic!("{d:#?}"));
+    assert!(dt.nao_preenchida && dt.instante.is_none());
+    assert!(!dt.nota.contains("ilegível") && dt.nota.contains("fuso declarado em OffsetTime (+09:00)"), "{}", dt.nota);
+}
+
+#[test]
+fn perfil_alterado_sem_mudar_a_versao_invalida_o_reaproveitamento() {
+    let t = Tmp::nova("chave-perfil");
+    let arq = t.arquivo("ev/a.mp4", &mp4(b"mp42", "Core Media Video", false, 1));
+    let mut caso = Caso::criar(&t.0.join("caso"), "T", "1", "P").unwrap();
+    let original = motor(vec![]);
+    let mut editado = motor(vec![]);
+    // O editor de perfis salva as regras alteradas mantendo nome e versão.
+    let p = editado.perfis.iter_mut().find(|p| p.itens.len() > 1).unwrap();
+    p.itens.pop();
+    assert_eq!(original.chave(), motor(vec![]).chave(), "a chave precisa ser determinística");
+    assert_ne!(original.chave(), editado.chave());
+    executar(&mut caso, &original, std::slice::from_ref(&arq), &|_| {}, &AtomicBool::new(false)).unwrap();
+    let vistos = Mutex::new(Vec::new());
+    executar(&mut caso, &editado, std::slice::from_ref(&arq), &|p| vistos.lock().unwrap().push(p), &AtomicBool::new(false)).unwrap();
+    assert!(!vistos.lock().unwrap()[0].reaproveitada);
+}
+
+#[test]
+fn grupo_com_comparacao_cortada_e_membros_duplicados() {
+    use crate::comparar::{Comparacao, Diferenca, Tipo};
+    use crate::grupo::{comparar_itens, consolidar};
+    let dif = |campo: &str, b: &str| Diferenca { tipo: Tipo::CampoDiferente, caminho: "ftyp".into(), campo: campo.into(), valor_a: "isom".into(), valor_b: b.into(), a: Some((0, 4)), b: Some((0, 4)) };
+    let comp = |d: Vec<Diferenca>, limitada: bool| Comparacao { formato_a: "ISO-BMFF".into(), formato_b: "ISO-BMFF".into(), diferencas: d, nos_pareados: 1, nos_iguais: 0, limitada };
+    // m1 e m2 diferem do alvo em major_brand; m3 teve a comparação cortada antes de chegar lá.
+    let comps = [comp(vec![dif("major_brand", "mp42")], false), comp(vec![dif("major_brand", "mp42")], false), comp(vec![], true)];
+    let g = consolidar("ISO-BMFF", vec!["m1".into(), "m2".into(), "m3".into()], 0, &comps);
+    let d = &g.diferencas[0];
+    assert_eq!((d.membros.len(), d.comparaveis, d.homogeneo, g.contra_todos), (2, 2, true, 1));
+    assert_eq!(d.valores, [("mp42".to_string(), 2)]);
+    assert!(d.em_todos() && g.limitada);
+    // Com m3 completo e sem a diferença, ele conta com o valor do alvo.
+    let comps = [comps[0].clone(), comps[1].clone(), comp(vec![], false)];
+    let g = consolidar("ISO-BMFF", vec!["m1".into(), "m2".into(), "m3".into()], 0, &comps);
+    assert_eq!((g.diferencas[0].comparaveis, g.diferencas[0].homogeneo, g.contra_todos), (3, false, 0));
+
+    // A partir do caso: membro repetido e membro de mesmo conteúdo contam uma vez.
+    let t = Tmp::nova("grupo-dup");
+    let arqs: Vec<PathBuf> = [mp4(b"isom", "VideoHandler", false, 1), mp4(b"mp42", "Core Media Video", false, 2), mp4(b"mp42", "Core Media Video", false, 2), mp4(b"isom", "VideoHandler", false, 1)]
+        .iter()
+        .enumerate()
+        .map(|(i, c)| t.arquivo(&format!("ev/{i}.mp4"), c))
+        .collect();
+    let mut caso = Caso::criar(&t.0.join("caso"), "T", "1", "P").unwrap();
+    executar(&mut caso, &motor(vec![]), &arqs, &|_| {}, &AtomicBool::new(false)).unwrap();
+    let c = |p: &PathBuf| std::path::absolute(p).unwrap().display().to_string();
+    let g = comparar_itens(&caso, &c(&arqs[0]), &[c(&arqs[1]), c(&arqs[1]), c(&arqs[2]), c(&arqs[3])]).unwrap();
+    assert_eq!((g.membros.len(), g.membros_duplicados), (1, 3));
+    assert_eq!(g.diferencas.iter().map(|d| d.comparaveis).max(), Some(1));
+    assert_eq!(eventos(&caso, "comparacao_de_grupo")[0]["membros_duplicados"], 3);
+    assert!(comparar_itens(&caso, &c(&arqs[0]), &[c(&arqs[3])]).unwrap_err().0.contains("mesmo conteúdo"));
+}

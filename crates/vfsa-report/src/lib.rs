@@ -3,6 +3,11 @@
 //! O modelo (`relatorio.html`) recebe dados já preparados aqui; todo texto
 //! vindo dos arquivos analisados é escapado pelo mecanismo de modelos.
 
+mod docx;
+mod figuras;
+mod hex;
+
+pub use figuras::Figura;
 use serde::Serialize;
 use std::collections::HashMap;
 use vfsa_batch::{rotulo_estado, Analise, Anotacao, Evento, Meta, Proximidade, COLUNAS_RESUMO, VERSAO};
@@ -14,6 +19,23 @@ const MODELO: &str = include_str!("relatorio.html");
 pub struct Opcoes {
     /// Omite as regras que passaram.
     pub so_achados: bool,
+    /// Inclui, para cada anotação com intervalo de bytes, um trecho hex + ASCII
+    /// (até 256 bytes) lido do arquivo original na geração.
+    pub trechos_hex: bool,
+}
+
+/// Tudo o que o relatório usa. `analises` e `anotacoes` são os do caso inteiro;
+/// `itens` restringe a um subconjunto (caminhos das análises, como devolve
+/// `selecionar_itens`); `None` inclui todos.
+pub struct Pedido<'a> {
+    pub caso: &'a Meta,
+    pub analises: &'a [Analise],
+    pub anotacoes: &'a HashMap<String, Vec<Anotacao>>,
+    pub auditoria: &'a [Evento],
+    pub figuras: &'a [Figura],
+    pub gerado_em: &'a str,
+    pub opcoes: Opcoes,
+    pub itens: Option<&'a [String]>,
 }
 
 #[derive(Serialize)]
@@ -26,8 +48,33 @@ struct Vm<'a> {
     perfis: Vec<String>,
     referencias: Vec<String>,
     contagem: Contagem,
+    parcial: Option<Parcial>,
     arquivos: Vec<Arquivo>,
     auditoria: Vec<Linha3>,
+}
+
+#[derive(Serialize)]
+struct Parcial {
+    incluidos: usize,
+    total: usize,
+    texto: String,
+}
+
+#[derive(Serialize)]
+struct FiguraVm {
+    n: usize,
+    titulo: String,
+    nota: String,
+    /// SVG já pronto (marcado como seguro no modelo).
+    svg: String,
+    resumo: Vec<(String, String)>,
+}
+
+#[derive(Serialize)]
+struct TrechoVm {
+    cabecalho: String,
+    hex: Option<String>,
+    rodape: Option<String>,
 }
 
 #[derive(Serialize, Default)]
@@ -71,6 +118,7 @@ struct Arquivo {
     erro: Option<String>,
     analisado_em: String,
     anotacoes: Vec<AnotVm>,
+    figuras: Vec<FiguraVm>,
 }
 
 #[derive(Serialize)]
@@ -79,6 +127,7 @@ struct AnotVm {
     tamanho: u64,
     local: String,
     observacao: String,
+    trecho: Option<TrechoVm>,
 }
 
 #[derive(Serialize)]
@@ -175,7 +224,29 @@ fn linhas(r: &Resultado, nivel: usize, alternativa: bool, op: Opcoes, out: &mut 
     }
 }
 
-fn arquivo(n: usize, a: &Analise, anotacoes: &[Anotacao], op: Opcoes) -> Arquivo {
+/// `conferencia`: resultado de `hex::conferir` para o arquivo (uma vez por arquivo).
+fn trecho(a: &Analise, x: &Anotacao, conferencia: &Result<(), String>) -> Option<TrechoVm> {
+    if x.tamanho == 0 {
+        return None;
+    }
+    Some(match conferencia.clone().and_then(|_| hex::ler(&a.caminho, a.tamanho, x.offset, x.tamanho)) {
+        Ok(dados) => {
+            let exibidos = dados.len() as u64;
+            let truncado = x.tamanho > exibidos;
+            TrechoVm {
+                cabecalho: format!(
+                    "Trecho do arquivo original a partir de 0x{:08X}, lido na geração do relatório (somente leitura), depois de conferidos o tamanho ({} bytes) e o SHA-256 do arquivo em disco com os registrados na análise.",
+                    x.offset, a.tamanho
+                ),
+                hex: Some(hex::formatar(&dados, x.offset)),
+                rodape: truncado.then(|| format!("… (intervalo de {} bytes, exibidos os primeiros {})", x.tamanho, exibidos)),
+            }
+        }
+        Err(e) => TrechoVm { cabecalho: format!("Trecho hexadecimal indisponível: {e}."), hex: None, rodape: None },
+    })
+}
+
+fn arquivo(n: usize, a: &Analise, anotacoes: &[Anotacao], figuras: Vec<FiguraVm>, op: Opcoes) -> Arquivo {
     let de_outro_formato = |p: &&Resultado| p.estado == Estado::NaoAplicavel && p.filhos.is_empty();
     let perfis = a
         .perfis
@@ -204,6 +275,8 @@ fn arquivo(n: usize, a: &Analise, anotacoes: &[Anotacao], op: Opcoes) -> Arquivo
             }
         })
         .collect();
+    // O arquivo em disco é conferido (tamanho e SHA-256) uma vez, se houver trecho a mostrar.
+    let conferencia = (op.trechos_hex && anotacoes.iter().any(|x| x.tamanho > 0)).then(|| hex::conferir(&a.caminho, a.tamanho, &a.sha256));
     let (estado, cls) = match (&a.erro, a.pior_estado()) {
         (Some(_), _) => ("Não lido".to_string(), "falha"),
         (None, Some(e)) => (rotulo_estado(e).to_string(), classe(e)),
@@ -233,8 +306,15 @@ fn arquivo(n: usize, a: &Analise, anotacoes: &[Anotacao], op: Opcoes) -> Arquivo
         analisado_em: a.analisado_em.clone(),
         anotacoes: anotacoes
             .iter()
-            .map(|x| AnotVm { offset: format!("0x{:08X}", x.offset), tamanho: x.tamanho, local: x.local.clone(), observacao: x.observacao.clone() })
+            .map(|x| AnotVm {
+                offset: format!("0x{:08X}", x.offset),
+                tamanho: x.tamanho,
+                local: x.local.clone(),
+                observacao: x.observacao.clone(),
+                trecho: conferencia.as_ref().and_then(|c| trecho(a, x, c)),
+            })
             .collect(),
+        figuras,
     }
 }
 
@@ -263,8 +343,68 @@ pub fn html_com_anotacoes(
     gerado_em: &str,
     op: Opcoes,
 ) -> Result<String, String> {
+    html_pedido(&Pedido { caso, analises, anotacoes, auditoria, figuras: &[], gerado_em, opcoes: op, itens: None })
+}
+
+/// Relatório HTML completo (seleção de itens, trechos hex e figuras).
+pub fn html_pedido(p: &Pedido) -> Result<String, String> {
+    let vm = montar(p);
+    let mut env = minijinja::Environment::new();
+    env.set_auto_escape_callback(|_| minijinja::AutoEscape::Html);
+    env.add_template("relatorio.html", MODELO).map_err(|e| format!("Modelo de relatório inválido: {e}"))?;
+    env.get_template("relatorio.html").and_then(|t| t.render(&vm)).map_err(|e| format!("Falha ao gerar o relatório: {e}"))
+}
+
+/// Mesmo conteúdo em DOCX (figuras como tabela-resumo; o gráfico fica na versão HTML/PDF).
+pub fn docx_pedido(p: &Pedido) -> Result<Vec<u8>, String> {
+    Ok(docx::gerar(&montar(p)))
+}
+
+/// Resolve a seleção de itens do caso. `prefixos`: prefixos (mínimo 4 caracteres) de SHA-256;
+/// `filtro`: texto contido no caminho (sem diferenciar maiúsculas). Devolve os caminhos das
+/// análises escolhidas (união dos dois critérios). Erro se um prefixo não existir ou
+/// corresponder a mais de um conteúdo distinto, ou se nada for selecionado.
+pub fn selecionar_itens(analises: &[Analise], prefixos: &[String], filtro: Option<&str>) -> Result<Vec<String>, String> {
+    let mut escolhidos: Vec<String> = Vec::new();
+    for pre in prefixos {
+        let p = pre.trim().to_ascii_lowercase();
+        if p.len() < 4 || !p.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(format!("Prefixo de SHA-256 inválido: '{pre}' (use ao menos 4 caracteres hexadecimais)."));
+        }
+        let achados: Vec<&Analise> = analises.iter().filter(|a| a.sha256.to_ascii_lowercase().starts_with(&p)).collect();
+        let distintos = distintos(achados.iter().map(|a| a.sha256.clone()));
+        match distintos.len() {
+            0 => return Err(format!("Nenhum item do caso tem SHA-256 começando por '{pre}'.")),
+            1 => escolhidos.extend(achados.iter().map(|a| a.caminho.clone())),
+            _ => return Err(format!("O prefixo '{pre}' é ambíguo: corresponde a {} itens distintos; use mais caracteres.", distintos.len())),
+        }
+    }
+    if let Some(f) = filtro.map(str::trim).filter(|f| !f.is_empty()) {
+        let f = f.to_lowercase();
+        let n = escolhidos.len();
+        escolhidos.extend(analises.iter().filter(|a| a.caminho.to_lowercase().contains(&f)).map(|a| a.caminho.clone()));
+        if escolhidos.len() == n && prefixos.is_empty() {
+            return Err(format!("Nenhum item do caso tem '{f}' no caminho."));
+        }
+    }
+    escolhidos.sort();
+    escolhidos.dedup();
+    Ok(escolhidos)
+}
+
+fn montar<'a>(p: &Pedido<'a>) -> Vm<'a> {
+    let todas = p.analises;
+    let sel: Vec<&Analise> = match p.itens {
+        None => todas.iter().collect(),
+        Some(it) => todas.iter().filter(|a| it.contains(&a.caminho)).collect(),
+    };
+    let parcial = (sel.len() < todas.len()).then(|| Parcial {
+        incluidos: sel.len(),
+        total: todas.len(),
+        texto: format!("Relatório parcial: {} de {} itens do caso ({} não incluídos).", sel.len(), todas.len(), todas.len() - sel.len()),
+    });
     let mut contagem = Contagem::default();
-    for a in analises {
+    for a in &sel {
         match (&a.erro, a.pior_estado()) {
             (Some(_), _) => contagem.erro += 1,
             (None, Some(Estado::Falha)) => contagem.falha += 1,
@@ -274,27 +414,39 @@ pub fn html_com_anotacoes(
             (None, _) => contagem.sem_perfil += 1,
         }
     }
-    let vm = Vm {
-        caso,
+    // Cada figura aparece sob o primeiro arquivo incluído com o mesmo SHA-256; numeração corrida.
+    let mut usadas = vec![false; p.figuras.len()];
+    let mut proxima = 0usize;
+    let mut arquivos = Vec::new();
+    for (i, a) in sel.iter().enumerate() {
+        let mut figs = Vec::new();
+        for (k, f) in p.figuras.iter().enumerate() {
+            if !usadas[k] && !a.sha256.is_empty() && f.sha256.eq_ignore_ascii_case(&a.sha256) {
+                usadas[k] = true;
+                proxima += 1;
+                figs.push(FiguraVm { n: proxima, titulo: f.titulo.clone(), nota: f.nota.clone(), svg: figuras::svg(f), resumo: figuras::resumo(f) });
+            }
+        }
+        arquivos.push(arquivo(i + 1, a, p.anotacoes.get(&a.sha256).map_or(&[][..], |v| v), figs, p.opcoes));
+    }
+    Vm {
+        caso: p.caso,
         vfsa: VERSAO,
-        gerado_em,
-        total: analises.len(),
+        gerado_em: p.gerado_em,
+        total: sel.len(),
         // Só versões de fato usadas; mensagens de falha ficam na seção de cada arquivo.
-        mediainfo: distintos(analises.iter().filter(|a| a.mediainfo.starts_with("MediaInfoLib")).map(|a| a.mediainfo.clone())),
-        perfis: vfsa_batch::perfis_aplicados(analises),
+        mediainfo: distintos(sel.iter().filter(|a| a.mediainfo.starts_with("MediaInfoLib")).map(|a| a.mediainfo.clone())),
+        perfis: vfsa_batch::perfis_aplicados(&sel.iter().map(|a| (*a).clone()).collect::<Vec<_>>()),
         referencias: {
-            let mut r = distintos(analises.iter().flat_map(|a| a.origem.iter().map(|o| o.referencia.clone())));
+            let mut r = distintos(sel.iter().flat_map(|a| a.origem.iter().map(|o| o.referencia.clone())));
             r.sort();
             r
         },
         contagem,
-        arquivos: analises.iter().enumerate().map(|(i, a)| arquivo(i + 1, a, anotacoes.get(&a.sha256).map_or(&[][..], |v| v), op)).collect(),
-        auditoria: auditoria.iter().map(|e| Linha3 { quando: e.quando.clone(), evento: e.evento.clone(), detalhe: e.detalhe.to_string() }).collect(),
-    };
-    let mut env = minijinja::Environment::new();
-    env.set_auto_escape_callback(|_| minijinja::AutoEscape::Html);
-    env.add_template("relatorio.html", MODELO).map_err(|e| format!("Modelo de relatório inválido: {e}"))?;
-    env.get_template("relatorio.html").and_then(|t| t.render(&vm)).map_err(|e| format!("Falha ao gerar o relatório: {e}"))
+        parcial,
+        arquivos,
+        auditoria: p.auditoria.iter().map(|e| Linha3 { quando: e.quando.clone(), evento: e.evento.clone(), detalhe: e.detalhe.to_string() }).collect(),
+    }
 }
 
 /// Converte o HTML em PDF com o Microsoft Edge em modo sem janela, usando um
@@ -421,10 +573,123 @@ mod tests {
 
     #[test]
     fn so_achados_omite_o_que_passou() {
-        let h = gerar(Opcoes { so_achados: true });
+        let h = gerar(Opcoes { so_achados: true, ..Default::default() });
         assert!(h.contains("regra aviso"));
         assert!(!h.contains("regra ok"));
         assert!(!h.contains("grupo ou"));
         assert!(h.contains("Regras sem achado omitidas."));
+    }
+
+    fn meta() -> Meta {
+        Meta { nome: "Caso".into(), numero: "1/2026".into(), perito: "P".into(), criado_em: "2026-12-01T00:00:00Z".into(), vfsa_versao: VERSAO.into() }
+    }
+
+    fn tres() -> Vec<Analise> {
+        let mk = |c: &str, sha: &str| Analise { caminho: c.into(), nome: c.into(), sha256: sha.into(), ..analise() };
+        vec![mk("C:/ev/um.mp4", &format!("ab12{}", "0".repeat(60))), mk("C:/ev/dois.mp4", &format!("ab34{}", "0".repeat(60))), mk("D:/outro/tres.mp4", &format!("cd56{}", "0".repeat(60)))]
+    }
+
+    #[test]
+    fn selecao() {
+        let a = tres();
+        assert_eq!(selecionar_itens(&a, &["cd56".into()], None).unwrap(), vec!["D:/outro/tres.mp4"]);
+        assert_eq!(selecionar_itens(&a, &[], Some("EV/")).unwrap().len(), 2);
+        assert_eq!(selecionar_itens(&a, &["cd56".into()], Some("um")).unwrap().len(), 2);
+        assert!(selecionar_itens(&a, &["ab1".into()], None).unwrap_err().contains("inválido"));
+        let e = selecionar_itens(&a, &["AB12".into(), "ab3".into()], None).unwrap_err();
+        assert!(e.contains("inválido"), "{e}");
+        assert!(selecionar_itens(&a, &["ffff".into()], None).unwrap_err().contains("Nenhum item"));
+        assert!(selecionar_itens(&a, &[], Some("zzz")).unwrap_err().contains("Nenhum item"));
+        // Prefixo comum a conteúdos distintos: ambíguo.
+        let mut c = tres();
+        c[1].sha256 = format!("ab12{}", "1".repeat(60));
+        assert!(selecionar_itens(&c, &["ab12".into()], None).unwrap_err().contains("ambíguo"));
+    }
+
+    #[test]
+    fn relatorio_parcial_e_total() {
+        let a = tres();
+        let anot = HashMap::new();
+        let m = meta();
+        fn mk<'a>(m: &'a Meta, a: &'a [Analise], anot: &'a HashMap<String, Vec<Anotacao>>, itens: Option<&'a [String]>) -> Pedido<'a> {
+            Pedido { caso: m, analises: a, anotacoes: anot, auditoria: &[], figuras: &[], gerado_em: "2026-12-07T12:00:00Z", opcoes: Opcoes::default(), itens }
+        }
+        let todos = html_pedido(&mk(&m, &a, &anot, None)).unwrap();
+        assert!(!todos.contains("Relatório parcial"));
+        let sel = vec![a[0].caminho.clone()];
+        let h = html_pedido(&mk(&m, &a, &anot, Some(&sel))).unwrap();
+        assert!(h.contains("Relatório parcial: 1 de 3 itens"), "parcial");
+        assert!(h.contains("um.mp4") && !h.contains("dois.mp4") && !h.contains("tres.mp4"));
+        let tudo: Vec<String> = a.iter().map(|x| x.caminho.clone()).collect();
+        assert!(!html_pedido(&mk(&m, &a, &anot, Some(&tudo))).unwrap().contains("Relatório parcial"));
+    }
+
+    #[test]
+    fn trecho_hex_no_relatorio() {
+        let arq = std::env::temp_dir().join(format!("vfsa-rel-{}.bin", std::process::id()));
+        let dados: Vec<u8> = (0..=255u8).cycle().take(1000).collect();
+        std::fs::write(&arq, &dados).unwrap();
+        let mut a = analise();
+        a.caminho = arq.to_string_lossy().into_owned();
+        a.tamanho = 1000;
+        a.sha256 = vfsa_batch::util::sha256_hex(&dados);
+        let anot = HashMap::from([(
+            a.sha256.clone(),
+            vec![
+                Anotacao { offset: 0x10, tamanho: 4, local: String::new(), observacao: "curta".into() },
+                Anotacao { offset: 0x20, tamanho: 600, local: String::new(), observacao: "longa".into() },
+            ],
+        )]);
+        let gera = |a: &Analise, op| html_pedido(&Pedido { caso: &meta(), analises: std::slice::from_ref(a), anotacoes: &anot, auditoria: &[], figuras: &[], gerado_em: "x", opcoes: op, itens: None }).unwrap();
+        let h = gera(&a, Opcoes { trechos_hex: true, ..Default::default() });
+        assert!(h.contains("00000010  10 11 12 13") && h.contains("|....|"));
+        assert!(h.contains("intervalo de 600 bytes, exibidos os primeiros 256"));
+        assert!(h.contains("conferidos o tamanho (1000 bytes) e o SHA-256") && !h.contains("Conferido apenas o tamanho"));
+        assert!(!gera(&a, Opcoes::default()).contains("<pre class=\"hex\">"));
+        // Tamanho alterado e arquivo ausente: o relatório avisa e não falha.
+        let mut b = a.clone();
+        b.tamanho = 999;
+        assert!(gera(&b, Opcoes { trechos_hex: true, ..Default::default() }).contains("o arquivo mudou desde a análise"));
+        // Mesmo tamanho, outro conteúdo: não mostra bytes.
+        let mut outro = dados.clone();
+        outro[0x10] ^= 0xFF;
+        std::fs::write(&arq, &outro).unwrap();
+        let h = gera(&a, Opcoes { trechos_hex: true, ..Default::default() });
+        assert!(h.contains("o arquivo em disco não é mais o analisado") && !h.contains("<pre class=\"hex\">"), "{h}");
+        std::fs::remove_file(&arq).unwrap();
+        assert!(gera(&a, Opcoes { trechos_hex: true, ..Default::default() }).contains("não acessível"));
+    }
+
+    #[test]
+    fn figura_no_relatorio_e_docx() {
+        let a = analise();
+        let f = Figura { id: 1, sha256: a.sha256.clone(), titulo: "Séries <A>".into(), nota: "nota".into(), rotulo_x: "x".into(), rotulo_y: "y".into(), pontos: vec![(0.0, 1.0), (1.0, 3.0)], destacados: vec![1] };
+        let anot = HashMap::from([(a.sha256.clone(), vec![Anotacao { offset: 0, tamanho: 4, local: String::new(), observacao: "obs".into() }])]);
+        let p = Pedido { caso: &meta(), analises: &[a], anotacoes: &anot, auditoria: &[], figuras: &[f], gerado_em: "2026-12-07T12:00:00Z", opcoes: Opcoes::default(), itens: None };
+        let h = html_pedido(&p).unwrap();
+        assert!(h.contains("<svg") && h.contains("Figura 1 — Séries &lt;A&gt;"));
+        let z = docx_pedido(&p).unwrap();
+        let partes = docx::tests::ler_zip(&z);
+        let nomes: Vec<&str> = partes.iter().map(|p| p.0.as_str()).collect();
+        for n in ["[Content_Types].xml", "_rels/.rels", "word/document.xml", "word/styles.xml"] {
+            assert!(nomes.contains(&n), "{n}");
+        }
+        for (n, d) in &partes {
+            let t = std::str::from_utf8(d).unwrap();
+            let mut r = quick_xml::Reader::from_str(t);
+            loop {
+                match r.read_event() {
+                    Ok(quick_xml::events::Event::Eof) => break,
+                    Ok(_) => {}
+                    Err(e) => panic!("{n}: XML malformado: {e}"),
+                }
+            }
+        }
+        let doc = String::from_utf8(partes.iter().find(|p| p.0 == "word/document.xml").unwrap().1.clone()).unwrap();
+        docx::tests::conferir_ordem(&doc);
+        for t in ["resultado de regra aviso", "w:val=\"Heading1\"", "w:val=\"Heading2\"", "Figura 1 — Séries &lt;A&gt;", "Gráfico disponível na versão HTML/PDF", "11906", "Consolas", "&lt;script&gt;"] {
+            assert!(doc.contains(t), "faltou {t}");
+        }
+        assert!(!doc.contains("<script>"));
     }
 }

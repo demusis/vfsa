@@ -2,6 +2,8 @@
 
 use md5::Md5;
 use sha2::{Digest, Sha256, Sha512};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn hex(bytes: &[u8]) -> String {
@@ -25,13 +27,29 @@ pub struct Hashes {
 
 /// SHA-512, SHA-256 e MD5 em uma única passada, em blocos (o arquivo pode ter vários GB).
 pub fn hashes(data: &[u8]) -> Hashes {
+    hashes_cancelavel(data, None).expect("sem sinal de cancelamento")
+}
+
+/// Como `hashes`, conferindo `cancelar` a cada bloco; `None` se cancelado.
+pub fn hashes_cancelavel(data: &[u8], cancelar: Option<&AtomicBool>) -> Option<Hashes> {
     let (mut s5, mut s2, mut m) = (Sha512::new(), Sha256::new(), Md5::new());
-    for bloco in data.chunks(8 << 20) {
+    for bloco in data.chunks(BLOCO_HASH) {
+        if cancelar.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return None;
+        }
         s5.update(bloco);
         s2.update(bloco);
         m.update(bloco);
     }
-    Hashes { sha512: hex(&s5.finalize()), sha256: hex(&s2.finalize()), md5: hex(&m.finalize()) }
+    Some(Hashes { sha512: hex(&s5.finalize()), sha256: hex(&s2.finalize()), md5: hex(&m.finalize()) })
+}
+
+/// Tamanho do bloco entre verificações de cancelamento no cálculo dos hashes.
+pub const BLOCO_HASH: usize = 8 << 20;
+
+/// SHA-256 do arquivo inteiro, aberto somente para leitura.
+pub fn sha256_arquivo(caminho: &Path) -> std::io::Result<String> {
+    Ok(sha256_hex(vfsa_core::Evidence::open(caminho)?.bytes()))
 }
 
 /// Segundos desde 1970-01-01 UTC para ISO 8601 (`2026-12-07T14:03:09Z`).
@@ -50,7 +68,19 @@ pub fn iso_utc(unix: i64) -> String {
 }
 
 pub fn agora_utc() -> String {
-    iso_utc(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64))
+    iso_utc(agora_unix())
+}
+
+pub fn agora_unix() -> i64 {
+    unix(SystemTime::now())
+}
+
+/// Segundos desde 1970-01-01 UTC (negativos antes disso).
+pub fn unix(t: SystemTime) -> i64 {
+    match t.duration_since(UNIX_EPOCH) {
+        Ok(d) => d.as_secs() as i64,
+        Err(e) => -(e.duration().as_secs() as i64),
+    }
 }
 
 /// Uma linha de CSV com separador `;`. Campos com `;`, aspas ou quebra de

@@ -97,12 +97,9 @@ pub fn embutido(data: &[u8]) -> Option<ParsedFile> {
 pub fn assinatura(data: &[u8]) -> Option<&'static str> {
     let ini = |s: &[u8]| data.starts_with(s);
     Some(match () {
-        _ if ini(&[0x89, b'P', b'N', b'G']) => "imagem PNG",
         _ if ini(b"GIF8") => "imagem GIF",
         _ if ini(b"II*\0") || ini(b"MM\0*") => "imagem TIFF (ou formato RAW de câmera baseado em TIFF)",
         _ if ini(b"BM") && data.len() > 14 => "imagem BMP",
-        _ if ini(b"fLaC") => "áudio FLAC",
-        _ if ini(b"#!AMR") => "áudio AMR",
         _ if ini(&[0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11]) => "ASF (WMV/WMA)",
         _ if ini(b"FLV\x01") => "vídeo Flash (FLV)",
         _ if ini(b".RMF") => "RealMedia",
@@ -165,12 +162,12 @@ mod tests {
 
     #[test]
     fn formato_identificado_pela_assinatura() {
-        let f = crate::parse(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR");
+        let f = crate::parse(b"GIF89a\x01\0\x01\0");
         assert_eq!(f.format, "desconhecido");
         assert_eq!(f.diagnostics[0].code, "FORMATO-IDENTIFICADO");
-        assert!(f.diagnostics[0].message.contains("imagem PNG"));
+        assert!(f.diagnostics[0].message.contains("imagem GIF"));
         assert_eq!(crate::parse(b"qualquer coisa").diagnostics[0].code, "FORMATO-NAO-RECONHECIDO");
-        assert_eq!(assinatura(b"fLaC\0\0\0\x22"), Some("áudio FLAC"));
+        assert_eq!(assinatura(b"FLV\x01\x05"), Some("vídeo Flash (FLV)"));
         assert_eq!(assinatura(b""), None);
     }
 }

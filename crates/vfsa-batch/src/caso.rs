@@ -2,7 +2,9 @@
 //!
 //! Tabelas: `meta` (identificação do caso), `itens` (arquivos incluídos, na
 //! ordem de inclusão), `analises` (uma por conteúdo, indexada pelo SHA-256) e
-//! `auditoria` (log somente de acréscimo).
+//! `auditoria` (log somente de acréscimo). Acrescentadas depois do esquema 1,
+//! criadas ao abrir casos antigos: `anotacoes`, `datas` (datas declaradas, por
+//! item) e `figuras` (gráficos escolhidos para o relatório).
 
 use crate::{util, Analise, Erro, VERSAO};
 use rusqlite::{params, Connection};
@@ -28,7 +30,22 @@ pub struct Evento {
     pub detalhe: serde_json::Value,
 }
 
-const ANOTACOES_SQL: &str = "CREATE TABLE IF NOT EXISTS anotacoes (sha256 TEXT PRIMARY KEY, json TEXT NOT NULL, atualizado_em TEXT NOT NULL);";
+/// Tabelas posteriores ao esquema 1. Só acrescentam: casos antigos continuam
+/// abrindo e as recebem vazias.
+const TABELAS_NOVAS_SQL: &str = "
+    CREATE TABLE IF NOT EXISTS anotacoes (sha256 TEXT PRIMARY KEY, json TEXT NOT NULL, atualizado_em TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS datas (caminho TEXT PRIMARY KEY, chave_analise TEXT NOT NULL, json TEXT NOT NULL, gravado_em TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS figuras (id INTEGER PRIMARY KEY AUTOINCREMENT, sha256 TEXT NOT NULL, titulo TEXT NOT NULL,
+                                        nota TEXT NOT NULL, rotulo_x TEXT NOT NULL, rotulo_y TEXT NOT NULL,
+                                        pontos TEXT NOT NULL, destacados TEXT NOT NULL, criada_em TEXT NOT NULL);";
+
+/// Grupo de itens com o mesmo conteúdo (SHA-256) em caminhos diferentes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GrupoDuplicado {
+    pub sha256: String,
+    /// Caminhos dos itens, na ordem de inclusão no caso.
+    pub caminhos: Vec<String>,
+}
 
 /// Uma anotação do perito: intervalo de bytes, onde fica e a observação.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -51,11 +68,11 @@ pub fn anotacoes_do_json(json: &str) -> Result<Vec<Anotacao>, String> {
 }
 
 pub struct Caso {
-    conn: Connection,
+    pub(crate) conn: Connection,
     pub dir: PathBuf,
 }
 
-fn db(e: rusqlite::Error) -> Erro {
+pub(crate) fn db(e: rusqlite::Error) -> Erro {
     Erro(format!("Banco do caso: {e}"))
 }
 
@@ -80,7 +97,7 @@ impl Caso {
                                      evento TEXT NOT NULL, detalhe TEXT NOT NULL);",
         )
         .map_err(db)?;
-        conn.execute_batch(ANOTACOES_SQL).map_err(db)?;
+        conn.execute_batch(TABELAS_NOVAS_SQL).map_err(db)?;
         let caso = Caso { conn, dir: dir.to_path_buf() };
         let meta = Meta { nome: nome.into(), numero: numero.into(), perito: perito.into(), criado_em: util::agora_utc(), vfsa_versao: VERSAO.into() };
         let json = serde_json::to_string(&meta).map_err(|e| Erro(e.to_string()))?;
@@ -98,8 +115,8 @@ impl Caso {
         if esquema != "1" {
             return Err(Erro(format!("O caso usa o esquema {esquema}, que esta versão do VFSA não conhece.")));
         }
-        // Tabela acrescentada depois do esquema 1; casos antigos a recebem ao abrir.
-        conn.execute_batch(ANOTACOES_SQL).map_err(db)?;
+        // Tabelas acrescentadas depois do esquema 1; casos antigos as recebem ao abrir.
+        conn.execute_batch(TABELAS_NOVAS_SQL).map_err(db)?;
         Ok(Caso { conn, dir: dir.to_path_buf() })
     }
 
@@ -158,7 +175,7 @@ impl Caso {
 
     /// Chave de armazenamento de uma análise: o SHA-256 do conteúdo, ou o
     /// caminho quando o arquivo não pôde ser lido.
-    fn chave_analise(a: &Analise) -> String {
+    pub(crate) fn chave_analise(a: &Analise) -> String {
         if a.sha256.is_empty() {
             format!("erro:{}", a.caminho)
         } else {
@@ -225,5 +242,37 @@ impl Caso {
             self.registrar("item_removido", serde_json::json!({ "caminho": caminho }))?;
         }
         Ok(n > 0)
+    }
+
+    /// Caminhos e chaves de análise dos itens, na ordem de inclusão.
+    pub(crate) fn itens(&self) -> Result<Vec<(String, String)>, Erro> {
+        let mut st = self.conn.prepare("SELECT caminho, chave_analise FROM itens ORDER BY ordem").map_err(db)?;
+        let linhas = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).map_err(db)?;
+        linhas.map(|l| l.map_err(db)).collect()
+    }
+
+    /// Caminhos dos itens, na ordem de inclusão (para proteger suas pastas nas gravações).
+    pub fn caminhos_dos_itens(&self) -> Result<Vec<PathBuf>, Erro> {
+        Ok(self.itens()?.into_iter().map(|(c, _)| PathBuf::from(c)).collect())
+    }
+
+    /// Itens de conteúdo idêntico (mesmo SHA-256) em caminhos diferentes, em
+    /// grupos de dois ou mais, na ordem em que o primeiro de cada grupo entrou.
+    pub fn duplicados(&self) -> Result<Vec<GrupoDuplicado>, Erro> {
+        let mut grupos: Vec<GrupoDuplicado> = Vec::new();
+        let mut indice: HashMap<String, usize> = HashMap::new();
+        for (caminho, chave) in self.itens()? {
+            // Itens que não puderam ser lidos não têm hash.
+            if chave.starts_with("erro:") {
+                continue;
+            }
+            let i = *indice.entry(chave.clone()).or_insert_with(|| {
+                grupos.push(GrupoDuplicado { sha256: chave, caminhos: Vec::new() });
+                grupos.len() - 1
+            });
+            grupos[i].caminhos.push(caminho);
+        }
+        grupos.retain(|g| g.caminhos.len() > 1);
+        Ok(grupos)
     }
 }

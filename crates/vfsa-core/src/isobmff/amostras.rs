@@ -344,6 +344,20 @@ pub(super) fn inserir(data: &[u8], root: &mut [Node], diags: &mut Vec<Diagnostic
         });
     }
 
+    // Contexto de cada trilha de vídeo, com os PPS da configuração (hvcC).
+    let mut contextos: std::collections::HashMap<u64, nal::Contexto> = std::collections::HashMap::new();
+    for trak in moov.children.iter().filter(|n| n.name == "trak") {
+        let t = trilha(data, trak);
+        let Some((codec, _)) = t.video else { continue };
+        let caixa = if codec == Codec::H264 { "avcC" } else { "hvcC" };
+        let cfg = filho(trak, &["mdia", "minf", "stbl", "stsd"]).and_then(|s| s.children.first()).and_then(|e| e.children.iter().find(|c| c.name == caixa));
+        if let Some(c) = cfg {
+            let (ini, fim) = ((c.offset + c.header_size).min(data.len() as u64), (c.offset + c.size).min(data.len() as u64));
+            contextos.insert(t.track, nal::Contexto::da_configuracao(codec, &data[ini as usize..fim.max(ini) as usize]));
+        }
+    }
+
+    let itens_completos = !diags.iter().any(|d| d.code == "ISO-ITENS-LIMITADOS");
     let (mut fora, mut primeiro_fora) = (0usize, 0u64);
     let mut usadas = vec![false; amostras.len()];
     for mdat in root.iter_mut().filter(|n| n.name == "mdat") {
@@ -364,7 +378,6 @@ pub(super) fn inserir(data: &[u8], root: &mut [Node], diags: &mut Vec<Diagnostic
                 continue;
             }
             usadas[a + k] = true;
-            lacuna(cursor, x.off, &mut sobra, &mut lacunas);
             cursor = x.off + x.size;
             let segundos = if x.escala > 0 { Some(format!("{:.3} s", x.dts as f64 / x.escala as f64)) } else { None };
             let mut fields = vec![
@@ -375,12 +388,19 @@ pub(super) fn inserir(data: &[u8], root: &mut [Node], diags: &mut Vec<Diagnostic
                 fields.push(Field { name: "sync".into(), value: Value::UInt(1), offset: x.off, size: 0, note: Some("quadro-chave segundo o índice".into()) });
             }
             let children = match x.video {
-                Some((codec, len)) => nal::length_prefixed(data, x.off, x.off + x.size, len, codec),
+                Some((codec, len)) => nal::length_prefixed_com(data, x.off, x.off + x.size, len, codec, contextos.entry(x.track).or_default()),
                 None => Vec::new(),
             };
             mdat.children.push(Node { id: 0, name: x.nome.into(), path: String::new(), offset: x.off, size: x.size, header_size: 0, fields, children });
         }
-        if completo {
+        // Os nós já no mdat são amostras e trechos de itens HEIF: ambos referenciados.
+        mdat.children.sort_by_key(|c| c.offset);
+        if completo && itens_completos {
+            let mut cursor = ini;
+            for c in &mdat.children {
+                lacuna(cursor, c.offset.min(fim), &mut sobra, &mut lacunas);
+                cursor = cursor.max(c.offset.saturating_add(c.size));
+            }
             lacuna(cursor, fim, &mut sobra, &mut lacunas);
             let carga = fim - ini;
             // Só é achado quando a sobra é relevante: um trecho de mais de 64 KiB,

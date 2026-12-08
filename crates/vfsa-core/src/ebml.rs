@@ -44,7 +44,7 @@ const MAX_NAL: usize = 600_000;
 /// unidades NAL. Blocos com "lacing" (vários quadros em um bloco) ficam como estão.
 fn inserir_nal(data: &[u8], root: &mut [Node]) {
     // Trilha -> (codec, bytes do prefixo de tamanho), do CodecPrivate (avcC/hvcC).
-    let mut trilhas: Vec<(u64, Codec, u64)> = Vec::new();
+    let mut trilhas: Vec<(u64, Codec, u64, nal::Contexto)> = Vec::new();
     for seg in root.iter().filter(|n| n.name == "Segment") {
         for te in seg.children.iter().filter(|n| n.name == "Tracks").flat_map(|t| &t.children).filter(|n| n.name == "TrackEntry") {
             let filho = |nome: &str| te.children.iter().find(|c| c.name == nome).and_then(|c| c.field("value"));
@@ -55,21 +55,22 @@ fn inserir_nal(data: &[u8], root: &mut [Node]) {
                 _ => continue,
             };
             if let (Value::UInt(n), Some(b)) = (&num.value, data.get((priv_.offset + pos) as usize)) {
-                trilhas.push((*n, codec, (b & 3) as u64 + 1));
+                let cfg = data.get(priv_.offset as usize..priv_.offset.saturating_add(priv_.size).min(data.len() as u64) as usize).unwrap_or(&[]);
+                trilhas.push((*n, codec, (b & 3) as u64 + 1, nal::Contexto::da_configuracao(codec, cfg)));
             }
         }
     }
     if trilhas.is_empty() {
         return;
     }
-    fn rec(data: &[u8], nos: &mut [Node], trilhas: &[(u64, Codec, u64)], total: &mut usize) {
+    fn rec(data: &[u8], nos: &mut [Node], trilhas: &mut [(u64, Codec, u64, nal::Contexto)], total: &mut usize) {
         for n in nos {
             if matches!(n.name.as_str(), "SimpleBlock" | "Block") {
                 let (Some(Value::UInt(t)), Some(flags)) = (n.field("track_number").map(|f| &f.value), n.field("flags")) else { continue };
-                let Some((_, codec, len)) = trilhas.iter().find(|x| x.0 == *t) else { continue };
+                let Some((_, codec, len, ctx)) = trilhas.iter_mut().find(|x| x.0 == *t) else { continue };
                 // Bits 1-2 das flags: lacing.
                 if matches!(flags.value, Value::UInt(f) if f & 0x06 == 0) && *total < MAX_NAL {
-                    n.children = nal::length_prefixed(data, flags.offset + 1, n.offset + n.size, *len, *codec);
+                    n.children = nal::length_prefixed_com(data, flags.offset + 1, n.offset + n.size, *len, *codec, ctx);
                     *total += n.children.len();
                 }
             } else {
@@ -77,7 +78,7 @@ fn inserir_nal(data: &[u8], root: &mut [Node]) {
             }
         }
     }
-    rec(data, root, &trilhas, &mut 0);
+    rec(data, root, &mut trilhas, &mut 0);
 }
 
 fn esquema(id: u32) -> Option<(&'static str, Tipo, u32)> {

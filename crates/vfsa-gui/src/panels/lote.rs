@@ -39,10 +39,11 @@ pub fn ui(ui: &mut Ui, st: &mut AppState) {
         ordem: st.lote.ordem.clone(),
         agrupar: st.lote.agrupar,
         visiveis: visiveis.clone(),
+        so_duplicados: st.lote.so_duplicados,
     };
     let versao = st.lote.versao;
     if st.lote.cache.as_ref().is_none_or(|(p, v, _)| *v != versao || *p != params) {
-        let o = tl::calcular(&st.lote.analises, &params);
+        let o = tl::calcular(&st.lote.analises, &params, &st.lote.duplicados);
         st.lote.cache = Some((params, versao, o));
     }
 
@@ -114,7 +115,7 @@ pub fn ui(ui: &mut Ui, st: &mut AppState) {
                                 if let Some(t) = tinta {
                                     ui.painter().rect_filled(ui.clip_rect(), 0.0, t);
                                 }
-                                celula(ui, a, c, agrupar, ordem.tam_grupo.get(&a.grupo).copied(), &l.anot_contagem);
+                                celula(ui, a, c, agrupar, ordem.tam_grupo.get(&a.grupo).copied(), &l.anot_contagem, &l.duplicados);
                             });
                         }
                         let resp = row.response();
@@ -195,8 +196,12 @@ fn cor_grupo(grupo: &str) -> Color32 {
     Color32::from(egui::ecolor::Hsva::new(h, 0.65, 0.95, 1.0)).gamma_multiply(0.16)
 }
 
-fn celula(ui: &mut Ui, a: &Analise, c: &Coluna, agrupar: bool, tam_grupo: Option<usize>, contagem: &std::collections::HashMap<String, usize>) {
-    let t = if *c == Coluna::Anotacoes { crate::anotacoes_io::texto_contagem(contagem, &a.sha256) } else { tl::texto(a, c) };
+fn celula(ui: &mut Ui, a: &Analise, c: &Coluna, agrupar: bool, tam_grupo: Option<usize>, contagem: &std::collections::HashMap<String, usize>, dups: &tl::Duplicados) {
+    let t = match c {
+        Coluna::Anotacoes => crate::anotacoes_io::texto_contagem(contagem, &a.sha256),
+        Coluna::Duplicado => tl::texto_duplicado(dups, &a.caminho),
+        _ => tl::texto(a, c),
+    };
     match c {
         Coluna::Estado => {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, ALTURA_LINHA), Sense::hover());
@@ -222,6 +227,14 @@ fn celula(ui: &mut Ui, a: &Analise, c: &Coluna, agrupar: bool, tam_grupo: Option
         }
         Coluna::Arquivo => {
             ui.add(egui::Label::new(t.as_str()).truncate()).on_hover_text(a.caminho.as_str());
+        }
+        Coluna::Duplicado => {
+            let r = ui.add(egui::Label::new(t.as_str()).truncate());
+            if let Some(o) = dups.get(&a.caminho).filter(|o| !o.is_empty()) {
+                r.on_hover_text(format!("Conteúdo idêntico (mesmo SHA-256) ao de:
+{}", o.join("
+")));
+            }
         }
         Coluna::Grupo => {
             let txt = match (agrupar, tam_grupo) {
@@ -283,6 +296,7 @@ fn barra_ferramentas(ui: &mut Ui, st: &mut AppState) {
     let mut exportar = false;
     let mut relatorio = false;
     let mut cancelar = false;
+    let mut grupo = false;
     ui.horizontal_wrapped(|ui| {
         if let Some(r) = st.lote.rotulo_caso() {
             ui.label(RichText::new(format!("Caso: {r}")).strong());
@@ -305,8 +319,17 @@ fn barra_ferramentas(ui: &mut Ui, st: &mut AppState) {
             exportar = true;
         }
         let pode_rel = pode && !st.lote.gerando_relatorio();
-        if ui.add_enabled(pode_rel, egui::Button::new("Gerar relatório…")).on_hover_text("Relatório HTML (e PDF) de todos os itens do caso").clicked() {
+        if ui.add_enabled(pode_rel, egui::Button::new("Gerar relatório…")).on_hover_text("Relatório do caso em HTML (e PDF ou DOCX): todos os itens, os visíveis pelo filtro ou os escolhidos").clicked() {
             relatorio = true;
+        }
+        let pode_grupo = !ocupado && st.lote.selecionado.is_some();
+        if ui
+            .add_enabled(pode_grupo, egui::Button::new("Comparar com o grupo…"))
+            .on_hover_text("Compara o item selecionado com os demais itens do mesmo grupo estrutural (ou, sem grupo, os visíveis do mesmo formato) e mostra em que ele destoa.")
+            .on_disabled_hover_text("Selecione um item da tabela.")
+            .clicked()
+        {
+            grupo = true;
         }
         ui.weak(format!("Referências: {}", st.assin.refs.len()));
         if let Some(j) = &st.lote.job {
@@ -338,7 +361,10 @@ fn barra_ferramentas(ui: &mut Ui, st: &mut AppState) {
         st.exportar_csv();
     }
     if relatorio {
-        st.lote.form_relatorio = Some((false, false));
+        st.lote.form_relatorio = Some(Default::default());
+    }
+    if grupo {
+        st.comparar_com_grupo_dialogo();
     }
     if cancelar {
         st.cancelar_lote();
@@ -363,6 +389,10 @@ fn barra_filtros(ui: &mut Ui, st: &mut AppState) {
         ui.separator();
         ui.checkbox(&mut l.agrupar, "Agrupar por estrutura")
             .on_hover_text("Ordena por grupo de estrutura e dá a linhas do mesmo grupo um fundo comum. Arquivos sem estrutura reconhecida ficam por último.");
+        let n_dup = l.duplicados.len();
+        ui.add_enabled(n_dup > 0 || l.so_duplicados, egui::Checkbox::new(&mut l.so_duplicados, format!("Só duplicados ({n_dup})")))
+            .on_hover_text("Itens de conteúdo idêntico (mesmo SHA-256) em caminhos diferentes. Veja a coluna \"Duplicado\".")
+            .on_disabled_hover_text("Nenhum item do caso tem conteúdo idêntico ao de outro.");
         ui.menu_button("Colunas", |ui| {
             egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                 for c in tl::todas(&perfis) {

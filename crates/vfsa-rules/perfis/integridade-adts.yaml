@@ -1,0 +1,27 @@
+# Perfil embutido do VFSA. Formato descrito em indicios-edicao-isobmff.yaml.
+
+nome: Integridade e continuidade (AAC bruto, ADTS)
+versao: "1.0"
+descricao: Verifica a sequência de quadros ADTS de um arquivo de áudio AAC sem contêiner.
+aplica_a: ["AAC (ADTS)"]
+
+regras:
+  - nome: Quadro final truncado
+    descricao: Um último quadro incompleto indica gravação ou cópia interrompida, ou corte feito em posição arbitrária do arquivo.
+    se_passa: Todos os quadros estão completos.
+    se_falha: O último quadro está incompleto.
+    sem_diagnostico: [ADTS-QUADRO-TRUNCADO]
+
+  - nome: Sincronismo entre quadros
+    descricao: Bytes que não pertencem a nenhum quadro ADTS podem ser restos de quadros cortados ao meio, quadros removidos ou conteúdo inserido.
+    nivel: aviso
+    se_passa: Todo o arquivo é formado por quadros ADTS consecutivos.
+    se_falha: Houve perda de sincronismo; bytes entre quadros foram pulados (ver offsets).
+    sem_diagnostico: [ADTS-SINCRONISMO-PERDIDO]
+
+  - nome: Mudança de parâmetros de codificação entre quadros
+    descricao: Perfil, taxa de amostragem e configuração de canais são fixos em uma codificação. Mudança no meio do arquivo indica trechos de codificações diferentes reunidos.
+    nivel: aviso
+    se_passa: Todos os quadros têm o mesmo perfil, taxa de amostragem e configuração de canais.
+    se_falha: Perfil, taxa de amostragem ou canais mudam ao longo do arquivo.
+    sem_diagnostico: [ADTS-PARAMETROS-MUDAM]

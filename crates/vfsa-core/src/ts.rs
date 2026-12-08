@@ -8,6 +8,16 @@
 //!   áudio), com PTS/DTS.
 //! Os nós ficam agrupados em blocos de `PACOTES_POR_BLOCO` pacotes, e um nó
 //! `resumo` no início lista os fluxos encontrados.
+//!
+//! No vídeo H.264/H.265, o nó PES recebe como filhos todas as unidades NAL da
+//! unidade PES, também as que começam nos pacotes seguintes (intercalados com
+//! outros fluxos). O nó de cada unidade começa no seu código de início (offset
+//! real) e vai até o fim do trecho contíguo no pacote onde ela começa (ou até
+//! o código de início seguinte, se vier antes); o resto da unidade está nos
+//! pacotes seguintes do mesmo PID. Para conter essas unidades, o nó PES (e o
+//! bloco) se estende do primeiro pacote da unidade PES até o fim do trecho da
+//! última unidade NAL, cobrindo também os pacotes de outros fluxos
+//! intercalados. Um código de início dividido entre dois pacotes é reconhecido.
 
 use crate::model::{Diagnostic, Field, Node, ParsedFile, Severity, Value};
 use crate::nal::{self, Codec};
@@ -15,6 +25,10 @@ use std::collections::HashMap;
 
 const PACOTES_POR_BLOCO: u64 = 5000;
 const MAX_POR_TIPO: usize = 50;
+/// Limite de unidades NAL detalhadas no arquivo (memória).
+const MAX_NAL: usize = 600_000;
+/// Bytes do início de cada unidade NAL guardados para ler o cabeçalho.
+const CABECA_NAL: usize = 48;
 /// 1 segundo em unidades de PCR (27 MHz) e 10 segundos em unidades de PTS (90 kHz).
 const PCR_1S: u64 = 27_000_000;
 const PTS_10S: u64 = 900_000;
@@ -107,6 +121,97 @@ struct Fluxo {
     tipo: Option<u8>,
     /// Conteúdo da última seção PSI vista neste PID.
     secao: Vec<u8>,
+    varredura: Varredura,
+}
+
+/// Unidade NAL cujo início já foi visto.
+struct Unidade {
+    inicio: u64,
+    corpo_ini: u64,
+    /// Fim da carga do pacote onde a unidade começa.
+    fim_pacote: u64,
+    cabeca: Vec<u8>,
+    /// Bytes do corpo vistos até aqui (todos os pacotes).
+    n_corpo: u64,
+}
+
+/// Localização das unidades NAL de uma unidade PES de vídeo, pacote a pacote.
+#[derive(Default)]
+struct Varredura {
+    /// (bloco, posição no bloco) do nó PES que recebe as unidades.
+    pes: Option<(usize, usize)>,
+    /// Unidades já postas no PES atual.
+    no_pes: usize,
+    /// Offsets dos zeros (até 3) no fim da carga anterior: início de um
+    /// código de início dividido entre pacotes.
+    zeros: Vec<u64>,
+    atual: Option<Unidade>,
+    ctx: nal::Contexto,
+}
+
+impl Varredura {
+    /// Encerra a unidade em curso, que termina em `ate` (se no mesmo pacote) e
+    /// cujos últimos `sobra` bytes contados eram o código de início seguinte.
+    fn fechar(&mut self, data: &[u8], ate: u64, sobra: u64, codec: Codec, blocos: &mut [Node], total: &mut usize) {
+        let Some(u) = self.atual.take() else { return };
+        let n = u.n_corpo.saturating_sub(sobra);
+        let Some((bi, ci)) = self.pes.filter(|_| n > 0 && self.no_pes < nal::MAX_POR_AMOSTRA && *total < MAX_NAL) else { return };
+        let fim = u.fim_pacote.min(ate).max(u.corpo_ini);
+        let cabeca = &u.cabeca[..u.cabeca.len().min(n as usize)];
+        let no = nal::no_de(cabeca, &data[u.corpo_ini as usize..fim as usize], u.inicio, u.corpo_ini, fim, codec, &mut self.ctx);
+        if let Some(b) = blocos.get_mut(bi) {
+            b.size = b.size.max(fim - b.offset);
+            if let Some(pes) = b.children.get_mut(ci) {
+                pes.size = pes.size.max(fim - pes.offset);
+                pes.children.push(no);
+                self.no_pes += 1;
+                *total += 1;
+            }
+        }
+    }
+
+    fn acumular(&mut self, b: &[u8]) {
+        if let Some(u) = &mut self.atual {
+            u.n_corpo += b.len() as u64;
+            let falta = CABECA_NAL.saturating_sub(u.cabeca.len());
+            u.cabeca.extend_from_slice(&b[..b.len().min(falta)]);
+        }
+    }
+
+    /// Percorre a carga `data[ini..fim]` procurando códigos de início.
+    fn varrer(&mut self, data: &[u8], ini: usize, fim: usize, codec: Codec, blocos: &mut [Node], total: &mut usize) {
+        let c = &data[ini..fim];
+        let mut i = 0;
+        while i < c.len() {
+            let j = c[i..].iter().position(|b| *b == 1).map_or(c.len(), |k| i + k);
+            self.acumular(&c[i..j]);
+            if j == c.len() {
+                break;
+            }
+            let mut run = 0;
+            while run < 3 && run < j && c[j - 1 - run] == 0 {
+                run += 1;
+            }
+            let antes = if run == j { self.zeros.len() } else { 0 };
+            let z = (run + antes).min(3);
+            if z >= 2 {
+                let codigo = if z <= run { (ini + j - z) as u64 } else { self.zeros[self.zeros.len() - (z - run)] };
+                self.fechar(data, codigo, z as u64, codec, blocos, total);
+                self.atual = Some(Unidade { inicio: codigo, corpo_ini: (ini + j + 1) as u64, fim_pacote: fim as u64, cabeca: Vec::with_capacity(CABECA_NAL), n_corpo: 0 });
+            } else {
+                self.acumular(&c[j..j + 1]);
+            }
+            i = j + 1;
+        }
+        // Zeros no fim desta carga, para o pacote seguinte.
+        let run = c.iter().rev().take(3).take_while(|b| **b == 0).count();
+        if run < c.len() {
+            self.zeros.clear();
+        }
+        self.zeros.extend((fim - run..fim).map(|p| p as u64));
+        let excesso = self.zeros.len().saturating_sub(3);
+        self.zeros.drain(..excesso);
+    }
 }
 
 enum Papel {
@@ -125,6 +230,7 @@ pub fn parse(data: &[u8]) -> ParsedFile {
     let mut pmts: Vec<u16> = Vec::new();
     let mut blocos: Vec<Node> = Vec::new();
     let mut n_pacotes = 0u64;
+    let mut total_nal = 0usize;
     let mut pos = 0usize;
 
     while pos + tam <= data.len() {
@@ -166,6 +272,7 @@ pub fn parse(data: &[u8]) -> ParsedFile {
         }
         let fl = fluxos.entry(pid).or_default();
         fl.pacotes += 1;
+        let repetido = tem_carga && !descontinuidade && fl.cc == Some(cc);
 
         // Contador de continuidade (4 bits): avança a cada pacote com carga.
         if pid != PID_NULO {
@@ -202,6 +309,7 @@ pub fn parse(data: &[u8]) -> ParsedFile {
         let c = &p[carga..];
         let c_off = off + (prefixo + carga) as u64;
         let mut novo: Option<Node> = None;
+        let mut inicio_es: Option<usize> = None;
         if tem_carga && pusi && !c.is_empty() {
             if let Some(papel) = papel {
                 let ini = 1 + c[0] as usize;
@@ -275,23 +383,15 @@ pub fn parse(data: &[u8]) -> ParsedFile {
                     }
                     fl.tempo = Some(agora);
                 }
-                // Unidades NAL que começam neste primeiro pacote da unidade (as
-                // demais continuam em pacotes seguintes, intercalados com outros
-                // fluxos). Bastam para identificar o tipo do quadro; a última
-                // aparece cortada no fim do pacote.
-                let codec = match tipo {
-                    Some(0x1B) => Some(Codec::H264),
-                    Some(0x24) => Some(Codec::H265),
-                    _ => None,
-                };
+                // Onde começa o vídeo, para a busca das unidades NAL.
                 let es = 9 + c[8] as usize;
-                let children = match codec {
-                    Some(k) if c[6] & 0xC0 == 0x80 && es < c.len() => nal::annex_b(data, c_off + es as u64, off + (prefixo + 188) as u64, k),
-                    _ => Vec::new(),
-                };
-                novo = Some(Node { id: 0, name: "PES".into(), path: String::new(), offset: off, size: tam as u64, header_size: (prefixo + carga) as u64, fields: f, children });
+                if c[6] & 0xC0 == 0x80 && es <= c.len() {
+                    inicio_es = Some(pos + prefixo + carga + es);
+                }
+                novo = Some(Node { id: 0, name: "PES".into(), path: String::new(), offset: off, size: tam as u64, header_size: (prefixo + carga) as u64, fields: f, children: Vec::new() });
             }
         }
+        let novo_pes = novo.as_ref().is_some_and(|n| n.name == "PES");
 
         if n_pacotes % PACOTES_POR_BLOCO == 0 {
             blocos.push(Node {
@@ -310,8 +410,41 @@ pub fn parse(data: &[u8]) -> ParsedFile {
         if let Some(n) = novo {
             bloco.children.push(n);
         }
+        let lugar = (blocos.len() - 1, blocos.last().map_or(0, |b| b.children.len().saturating_sub(1)));
+
+        // Unidades NAL do vídeo H.264/H.265, em todos os pacotes da unidade PES.
+        if let Some(fl) = fluxos.get_mut(&pid).filter(|_| tem_carga && pid != PID_NULO) {
+            let codec = match fl.tipo {
+                Some(0x1B) => Some(Codec::H264),
+                Some(0x24) => Some(Codec::H265),
+                _ => None,
+            };
+            if let Some(k) = codec {
+                let v = &mut fl.varredura;
+                let fim_carga = pos + prefixo + 188;
+                if pusi {
+                    v.fechar(data, u64::MAX, 0, k, &mut blocos, &mut total_nal);
+                    v.zeros.clear();
+                    v.no_pes = 0;
+                    v.pes = None;
+                    if let Some(es) = inicio_es.filter(|_| novo_pes && total_nal < MAX_NAL) {
+                        v.pes = Some(lugar);
+                        v.varrer(data, es, fim_carga, k, &mut blocos, &mut total_nal);
+                    }
+                } else if v.pes.is_some() && !repetido && total_nal < MAX_NAL {
+                    v.varrer(data, pos + prefixo + carga, fim_carga, k, &mut blocos, &mut total_nal);
+                }
+            }
+        }
         n_pacotes += 1;
         pos += tam;
+    }
+    for fl in fluxos.values_mut() {
+        let codec = if fl.tipo == Some(0x24) { Codec::H265 } else { Codec::H264 };
+        fl.varredura.fechar(data, u64::MAX, 0, codec, &mut blocos, &mut total_nal);
+    }
+    if total_nal >= MAX_NAL {
+        diags.push(Diagnostic { severity: Severity::Info, code: "NAL-ANALISE-LIMITADA".into(), message: format!("Só as primeiras {MAX_NAL} unidades NAL do vídeo foram detalhadas."), offset: 0 });
     }
 
     if (pos as u64) < len {
@@ -555,6 +688,36 @@ mod tests {
         assert_eq!(f.diagnostics, vec![]);
         assert_eq!(f.find("resumo").unwrap().field("packet_size").unwrap().value, Value::UInt(192));
         assert_eq!(f.find("bloco/PES[1]").unwrap().offset, 192 * 3);
+    }
+
+    #[test]
+    fn unidades_nal_em_varios_pacotes() {
+        // Primeiro pacote: cabeçalho PES (14 bytes), AUD, SEI e, no fim, dois
+        // zeros do código de início da IDR, que termina no pacote seguinte do PID.
+        let mut c1 = [&[0, 0, 1, 0xE0, 0, 0, 0x80, 0x80, 5, 0x21, 0, 1, 0, 1][..], &[0, 0, 0, 1, 0x09, 0xF0, 0, 0, 1, 0x06, 0x05]].concat();
+        c1.resize(182, 0xAA);
+        c1.extend([0, 0]);
+        let c2 = [&[1, 0x65, 0x88, 0x80, 7, 7][..], &[0, 0, 1, 0x41, 0x9A, 0x12]].concat();
+        let base = 188 * 3;
+        let data = [pat_pmt(), pacote(0x100, true, 0, None, &c1), pacote(0x101, true, 0, None, &pes(0)), pacote(0x100, false, 1, None, &c2), video(2, 1, 3600)].concat();
+        let f = crate::parse(&data);
+        assert_eq!(f.diagnostics, vec![]);
+        let pes = f.find("bloco/PES[1]").unwrap();
+        let p2 = base as u64 + 2 * 188;
+        let esperado = [("AUD", base as u64 + 18, 6), ("SEI", base as u64 + 24, 162), ("IDR", base as u64 + 186, p2 + 10 - (base as u64 + 186)), ("slice_P", p2 + 10, 178)];
+        assert_eq!(pes.children.iter().map(|n| (n.name.as_str(), n.offset, n.size)).collect::<Vec<_>>(), esperado);
+        assert_eq!(&data[pes.children[2].offset as usize..][..2], [0, 0]);
+        // O PES se estende até o trecho da última unidade.
+        assert_eq!((pes.offset, pes.size), (base as u64, p2 + 188 - base as u64));
+        let q = crate::gop::quadros(&f.root);
+        assert_eq!(q.iter().map(|q| (q.tipo, q.fluxo, q.offset)).collect::<Vec<_>>(), [(crate::gop::TipoQuadro::Idr, 0x100, base as u64)]);
+        // Código de início com três zeros, todos no primeiro pacote, e o 01 no segundo.
+        let mut c1 = c1.clone();
+        c1[181] = 0;
+        let data = [pat_pmt(), pacote(0x100, true, 0, None, &c1), pacote(0x100, false, 1, None, &c2)].concat();
+        let pes = crate::parse(&data).find("bloco/PES").unwrap().clone();
+        assert_eq!(pes.children[2].offset, base as u64 + 185);
+        assert_eq!(pes.children[1].size, 161);
     }
 
     #[test]

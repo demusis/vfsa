@@ -1,11 +1,16 @@
 //! Comandos `lote` e `assinatura`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use vfsa_batch::assinatura::{biblioteca_padrao, carregar_biblioteca};
-use vfsa_batch::{executar, listar_arquivos, rotulo_estado, Caso, Motor};
+use vfsa_batch::{executar, listar_arquivos, rotulo_estado, saida, Caso, Motor};
+
+/// Destino aceito pela política de saídas, com os itens do caso protegidos.
+pub fn destino_do_caso(caso: &Caso, destino: &Path) -> Result<PathBuf, String> {
+    saida::destino_permitido(&caso.caminhos_dos_itens().map_err(|e| e.to_string())?, destino)
+}
 use vfsa_mediainfo::MediaInfo;
 use vfsa_rules::Estado;
 
@@ -116,9 +121,10 @@ fn lote_(args: &[String]) -> Result<ExitCode, String> {
     }
     println!("\n{} arquivo(s); caso em {}", analises.len(), caso.dir.display());
     if let Some(destino) = a.valor("--csv") {
-        std::fs::write(destino, vfsa_batch::csv(&analises)).map_err(|e| format!("Não foi possível gravar '{destino}': {e}"))?;
-        caso.registrar("csv_exportado", serde_json::json!({ "destino": destino, "linhas": analises.len() })).map_err(|e| e.to_string())?;
-        println!("Tabela comparativa gravada em {destino}");
+        let destino = destino_do_caso(&caso, Path::new(destino))?;
+        saida::gravar_bytes(&destino, vfsa_batch::csv(&analises).as_bytes(), true)?;
+        caso.registrar("csv_exportado", serde_json::json!({ "destino": destino.display().to_string(), "linhas": analises.len() })).map_err(|e| e.to_string())?;
+        println!("Tabela comparativa gravada em {}", destino.display());
     }
     let falhou = analises.iter().any(|x| x.erro.is_some() || x.pior_estado() == Some(Estado::Falha));
     Ok(ExitCode::from(falhou as u8))
@@ -196,34 +202,71 @@ pub fn relatorio(args: &[String]) -> ExitCode {
 }
 
 fn relatorio_(args: &[String]) -> Result<(), String> {
-    let a = separar(args, &["--caso", "--saida"], &["--pdf", "--so-achados"])?;
+    let a = separar(args, &["--caso", "--saida", "--itens", "--filtro"], &["--pdf", "--docx", "--so-achados", "--trechos-hex", "--sobrescrever"])?;
     if !a.pos.is_empty() {
         return Err(format!("relatorio: argumento inesperado '{}'.", a.pos[0]));
     }
+    let marca = |n: &str| a.marcas.iter().any(|m| m == n);
     let dir = PathBuf::from(a.valor("--caso").ok_or("relatorio: informe a pasta do caso com --caso.")?);
     let saida = PathBuf::from(a.valor("--saida").ok_or("relatorio: informe o arquivo de saída (.html) com --saida.")?);
-    let saida = std::path::absolute(&saida).unwrap_or(saida);
     let caso = Caso::abrir(&dir).map_err(|e| e.to_string())?;
+    let saida = destino_do_caso(&caso, &saida)?;
+    // O DOCX e o PDF vão ao lado do HTML, com o mesmo nome: só substituem o que já existe se pedido.
+    let ao_lado: Vec<&str> = [("docx", marca("--docx")), ("pdf", marca("--pdf"))].into_iter().filter(|x| x.1).map(|x| x.0).collect();
+    let existentes = saida::existentes_ao_lado(&saida, &ao_lado);
+    if !existentes.is_empty() && !marca("--sobrescrever") {
+        let lista: Vec<String> = existentes.iter().map(|p| p.display().to_string()).collect();
+        return Err(format!("relatorio: já existe {}. Use --sobrescrever para substituir, ou escolha outro nome com --saida.", lista.join(" e ")));
+    }
     let (meta, analises, auditoria) = (caso.meta().map_err(|e| e.to_string())?, caso.analises().map_err(|e| e.to_string())?, caso.auditoria().map_err(|e| e.to_string())?);
     if analises.is_empty() {
         return Err("relatorio: o caso não tem arquivos analisados.".into());
     }
-    let opcoes = vfsa_report::Opcoes { so_achados: a.marcas.iter().any(|m| m == "--so-achados") };
+    let prefixos: Vec<String> = a.valores.iter().filter(|(k, _)| k == "--itens").flat_map(|(_, v)| v.split(',')).map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
+    let filtro = a.valor("--filtro");
+    let itens = if prefixos.is_empty() && filtro.is_none() { None } else { Some(vfsa_report::selecionar_itens(&analises, &prefixos, filtro).map_err(|e| format!("relatorio: {e}"))?) };
+    let opcoes = vfsa_report::Opcoes { so_achados: marca("--so-achados"), trechos_hex: marca("--trechos-hex") };
     let anotacoes = caso.todas_anotacoes().map_err(|e| e.to_string())?;
-    let html = vfsa_report::html_com_anotacoes(&meta, &analises, &anotacoes, &auditoria, &vfsa_batch::util::agora_utc(), opcoes)?;
-    std::fs::write(&saida, &html).map_err(|e| format!("Não foi possível gravar '{}': {e}", saida.display()))?;
+    let figuras = caso.figuras().map_err(|e| e.to_string())?;
+    let agora = vfsa_batch::util::agora_utc();
+    let pedido = vfsa_report::Pedido { caso: &meta, analises: &analises, anotacoes: &anotacoes, auditoria: &auditoria, figuras: &figuras, gerado_em: &agora, opcoes, itens: itens.as_deref() };
+    let html = vfsa_report::html_pedido(&pedido)?;
+    saida::gravar_bytes(&saida, html.as_bytes(), true)?;
     let sha = vfsa_batch::util::sha512_hex(html.as_bytes());
-    caso.registrar("relatorio_gerado", serde_json::json!({ "destino": saida.display().to_string(), "sha512": sha, "arquivos": analises.len(), "so_achados": opcoes.so_achados }))
-        .map_err(|e| e.to_string())?;
-    println!("Relatório gravado em {}\nSHA-512: {sha}", saida.display());
+    let incluidos = itens.as_ref().map_or(analises.len(), |i| analises.iter().filter(|x| i.contains(&x.caminho)).count());
+    let shas: Vec<&str> = analises.iter().filter(|x| itens.as_ref().is_none_or(|i| i.contains(&x.caminho))).map(|x| x.sha256.as_str()).collect();
+    caso.registrar(
+        "relatorio_gerado",
+        serde_json::json!({
+            "destino": saida.display().to_string(), "sha512": sha, "arquivos": incluidos, "itens_total": analises.len(),
+            "parcial": incluidos < analises.len(), "itens_sha256": if incluidos < analises.len() { serde_json::json!(shas) } else { serde_json::Value::Null },
+            "so_achados": opcoes.so_achados, "trechos_hex": opcoes.trechos_hex, "figuras": figuras.len(),
+        }),
+    )
+    .map_err(|e| e.to_string())?;
+    println!("Relatório gravado em {}
+SHA-512: {sha}", saida.display());
+    if incluidos < analises.len() {
+        println!("Relatório parcial: {incluidos} de {} itens.", analises.len());
+    }
 
-    if a.marcas.iter().any(|m| m == "--pdf") {
+    if marca("--docx") {
+        let docx = saida.with_extension("docx");
+        let bytes = vfsa_report::docx_pedido(&pedido)?;
+        saida::gravar_bytes(&docx, &bytes, true)?;
+        let sha = vfsa_batch::util::sha512_hex(&bytes);
+        caso.registrar("docx_gerado", serde_json::json!({ "destino": docx.display().to_string(), "sha512": sha, "arquivos": incluidos, "itens_total": analises.len() })).map_err(|e| e.to_string())?;
+        println!("DOCX gravado em {}
+SHA-512: {sha}", docx.display());
+    }
+    if marca("--pdf") {
         let pdf = saida.with_extension("pdf");
         vfsa_report::pdf_via_edge(&saida, &pdf)?;
         let bytes = std::fs::read(&pdf).map_err(|e| format!("PDF não encontrado após a conversão: {e}"))?;
         let sha = vfsa_batch::util::sha512_hex(&bytes);
         caso.registrar("pdf_gerado", serde_json::json!({ "destino": pdf.display().to_string(), "sha512": sha })).map_err(|e| e.to_string())?;
-        println!("PDF gravado em {}\nSHA-512: {sha}", pdf.display());
+        println!("PDF gravado em {}
+SHA-512: {sha}", pdf.display());
     }
     Ok(())
 }
@@ -271,4 +314,44 @@ B: {pb}  ({})", c.formato_a, c.formato_b);
         }
     }
     Ok(ExitCode::from(!c.diferencas.is_empty() as u8))
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn saidas_do_caso_respeitam_a_politica() {
+        let raiz = std::env::temp_dir().join(format!("vfsa-cli-saidas-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&raiz);
+        let (ev, sub, out, bib, caso) = (raiz.join("ev"), raiz.join("ev").join("sub"), raiz.join("out"), raiz.join("bib"), raiz.join("caso"));
+        for d in [&sub, &out, &bib] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(ev.join("a.bin"), b"conteudo qualquer").unwrap();
+        let s = |p: &Path| p.display().to_string();
+        let v = |x: &[&str]| x.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+
+        // CSV do lote em subpasta da pasta de um item: recusado, nada gravado.
+        let csv = sub.join("t.csv");
+        let e = lote_(&v(&[&s(&ev.join("a.bin")), "--caso", &s(&caso), "--biblioteca", &s(&bib), "--csv", &s(&csv)])).unwrap_err();
+        assert!(e.contains("pasta do arquivo analisado"), "{e}");
+        assert!(!csv.exists());
+        // Linha do tempo do caso, idem.
+        assert!(crate::caso_cmd::caso_(&v(&["datas", "--caso", &s(&caso), "--csv", &s(&ev.join("d.csv"))])).is_err());
+        assert!(!ev.join("d.csv").exists());
+
+        // Relatório: na pasta de um item, recusado.
+        assert!(relatorio_(&v(&["--caso", &s(&caso), "--saida", &s(&sub.join("r.html"))])).is_err());
+        // DOCX de mesmo nome já existe: sem --sobrescrever, recusa antes de gravar qualquer coisa.
+        let (html, docx) = (out.join("r.html"), out.join("r.docx"));
+        std::fs::write(&docx, b"docx antigo").unwrap();
+        let e = relatorio_(&v(&["--caso", &s(&caso), "--saida", &s(&html), "--docx"])).unwrap_err();
+        assert!(e.contains("--sobrescrever"), "{e}");
+        assert!(!html.exists());
+        assert_eq!(std::fs::read(&docx).unwrap(), b"docx antigo");
+        relatorio_(&v(&["--caso", &s(&caso), "--saida", &s(&html), "--docx", "--sobrescrever"])).unwrap();
+        assert!(html.exists() && std::fs::read(&docx).unwrap().starts_with(b"PK"));
+        let _ = std::fs::remove_dir_all(&raiz);
+    }
 }

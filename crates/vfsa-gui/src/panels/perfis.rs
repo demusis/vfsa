@@ -29,7 +29,7 @@ fn texto_exibicao(e: Exibicao) -> &'static str {
 }
 
 pub fn ui(ui: &mut Ui, st: &mut AppState) {
-    let AppState { entries, active, prefs, perfis, perfis_filtro, perfis_mostrar_na, .. } = st;
+    let AppState { entries, active, prefs, perfis, perfis_filtro, perfis_mostrar_na, editor_perfil, .. } = st;
     let hex = prefs.hex;
     let ativos: Vec<u64> = perfis.iter().filter(|p| p.ativo).map(|p| p.id).collect();
     let Some(doc) = active_doc(entries, *active) else {
@@ -79,6 +79,9 @@ pub fn ui(ui: &mut Ui, st: &mut AppState) {
     let mut ir_para: Option<(u64, Option<u64>)> = None;
     let mut alternar: Option<ChaveNo> = None;
     let mut clicada: Option<ChaveNo> = None;
+    let mut editar: Option<ChaveNo> = None;
+    // Perfis do usuário editáveis (os demais são duplicados para editar).
+    let editaveis: Vec<u64> = perfis.iter().filter(|p| p.origem.as_deref().is_some_and(crate::editor_perfil::e_yaml)).map(|p| p.id).collect();
 
     // Detalhes: à direita, ou abaixo se o painel for estreito.
     let largo = ui.available_width() >= LARGURA_LADO_A_LADO;
@@ -89,7 +92,7 @@ pub fn ui(ui: &mut Ui, st: &mut AppState) {
     };
     painel.show(ui, |ui| {
         egui::ScrollArea::both().id_salt("perfis_detalhes_rolagem").auto_shrink([false, false]).show(ui, |ui| {
-            detalhes(ui, doc, hex, &mut ir_para);
+            detalhes(ui, doc, hex, &mut ir_para, &editaveis, &mut editar);
         });
     });
 
@@ -169,6 +172,12 @@ pub fn ui(ui: &mut Ui, st: &mut AppState) {
                         ui.label(RichText::new(texto_exibicao(l.exibicao)).color(cor_exibicao(ui, l.exibicao)));
                     });
                     let resp = row.response();
+                    resp.context_menu(|ui| {
+                        if ui.button(rotulo_editar(&l.chave, &editaveis)).clicked() {
+                            editar = Some(l.chave.clone());
+                            ui.close();
+                        }
+                    });
                     if resp.clicked() || resp.double_clicked() {
                         let na_seta = area_seta
                             .zip(resp.interact_pointer_pos())
@@ -206,6 +215,9 @@ pub fn ui(ui: &mut Ui, st: &mut AppState) {
     if let Some(k) = clicada {
         doc.aval.selecionado = Some(k);
     }
+    if let Some((id, regra)) = editar {
+        editor_perfil.pedir(id, regra);
+    }
     if let Some((off, tam)) = ir_para {
         match tam.filter(|t| *t > 0) {
             Some(t) => doc.select_range(off..off.saturating_add(t), Panel::Perfis, false),
@@ -215,7 +227,23 @@ pub fn ui(ui: &mut Ui, st: &mut AppState) {
     }
 }
 
-fn detalhes(ui: &mut Ui, doc: &crate::document::Document, hex: bool, ir_para: &mut Option<(u64, Option<u64>)>) {
+/// "Editar esta regra" (perfil do usuário) ou "Duplicar perfil para editar" (embutido).
+fn rotulo_editar(chave: &ChaveNo, editaveis: &[u64]) -> &'static str {
+    match (editaveis.contains(&chave.0), chave.1.is_empty()) {
+        (true, true) => "Editar este perfil",
+        (true, false) => "Editar esta regra",
+        (false, _) => "Duplicar perfil para editar",
+    }
+}
+
+fn detalhes(
+    ui: &mut Ui,
+    doc: &crate::document::Document,
+    hex: bool,
+    ir_para: &mut Option<(u64, Option<u64>)>,
+    editaveis: &[u64],
+    editar: &mut Option<ChaveNo>,
+) {
     let Some(chave) = &doc.aval.selecionado else {
         ui.weak("Selecione uma linha para ver os detalhes.");
         return;
@@ -227,6 +255,9 @@ fn detalhes(ui: &mut Ui, doc: &crate::document::Document, hex: bool, ir_para: &m
     let alternativa = avaliacao::e_alternativa(&doc.resultados, chave) && r.estado != Estado::Passa;
     let exib = if alternativa { Exibicao::Alternativa } else { Exibicao::Estado(r.estado) };
     ui.heading(r.nome.as_str());
+    if ui.small_button(rotulo_editar(chave, editaveis)).on_hover_text("Abre o editor de perfis").clicked() {
+        *editar = Some(chave.clone());
+    }
     ui.horizontal(|ui| {
         ui.label("Estado:");
         ui.label(RichText::new(texto_exibicao(exib)).strong().color(cor_exibicao(ui, exib)));

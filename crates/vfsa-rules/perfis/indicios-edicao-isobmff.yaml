@@ -26,7 +26,7 @@
 #   Grupos: nome, grupo (e | ou) e itens.
 
 nome: Indícios de edição ou reprocessamento (MP4/MOV/3GP)
-versao: "1.5"
+versao: "1.6"
 descricao: >
   Traços de container que costumam aparecer quando um arquivo foi regravado
   por software (edição, corte, conversão, remuxagem).
@@ -168,6 +168,20 @@ regras:
     se_passa: Todos os dados de mídia são referenciados pelo índice (ou a sobra é desprezível).
     se_falha: Parte relevante dos dados de mídia não é referenciada pelo índice.
     sem_diagnostico: [ISO-MDAT-NAO-REFERENCIADO]
+
+  - nome: Credenciais de conteúdo (C2PA)
+    descricao: >
+      Manifestos C2PA (credenciais de conteúdo), guardados em caixa uuid própria,
+      registram o histórico que o próprio arquivo declara: o programa ou aparelho
+      que gerou o manifesto e as ações informadas (criação, edição etc.). O VFSA
+      mostra o que está declarado, mas NÃO valida as assinaturas digitais; o
+      conteúdo pode ter sido alterado ou copiado de outro arquivo.
+    nivel: info
+    se_passa: O arquivo não traz manifesto C2PA.
+    se_falha: O arquivo traz um manifesto C2PA; o gerador e as ações declarados estão abaixo (assinaturas não validadas).
+    criterio: Campo informativo; é sempre mostrado quando existe.
+    campo: "**/C2PA@credenciais"
+    operador: nao_existe
 
   - nome: Dados após a última caixa
     descricao: Bytes depois do fim da estrutura podem ser sobras de uma versão anterior do arquivo ou conteúdo anexado.

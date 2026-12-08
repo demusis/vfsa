@@ -1,0 +1,64 @@
+# Perfil embutido do VFSA. Formato descrito em indicios-edicao-isobmff.yaml.
+# Regra não satisfeita é um INDÍCIO a ser examinado, não uma conclusão.
+
+nome: Indícios de edição ou reprocessamento (PNG)
+versao: "1.0"
+descricao: >
+  Traços que costumam aparecer quando uma imagem foi gravada ou regravada por
+  um programa: texto de software nos chunks de texto, data de modificação e
+  conteúdo depois do fim da imagem.
+aplica_a: [PNG]
+
+regras:
+  - nome: Editor de imagem conhecido no campo Software
+    descricao: O chunk de texto com a palavra-chave Software (tEXt ou iTXt) registra o programa que gravou o arquivo. Capturas de tela e bibliotecas gráficas também o preenchem.
+    nivel: aviso
+    se_passa: O campo Software não traz nome de editor de imagem conhecido.
+    se_falha: O campo Software traz o nome de um editor ou conversor de imagem conhecido.
+    criterio: O texto não deve conter palavra iniciada pelo nome de nenhum dos 45 editores e conversores de imagem da lista deste perfil.
+    campo: "*@Software"
+    operador: nao_regex
+    valor: &editores "(?i)\\b(?:adobe|photoshop|lightroom|camera raw|gimp|paint\\.net|paintshop|corel|affinity|pixelmator|snapseed|picsart|facetune|canva|photopea|krita|darktable|rawtherapee|capture one|luminar|acdsee|irfanview|xnview|fotor|pixlr|polarr|vsco|lightx|remini|faceapp|meitu|beautyplus|photoscape|photodirector|imagemagick|graphicsmagick|pillow|libvips|exiftool|ffmpeg|lavc|lavf|microsoft windows photo|windows photo editor|paint)"
+
+  - nome: Editor de imagem conhecido no campo Comment
+    descricao: O chunk de texto com a palavra-chave Comment é usado por alguns programas para registrar o próprio nome ou parâmetros de geração.
+    nivel: aviso
+    se_passa: O campo Comment não cita editor de imagem conhecido.
+    se_falha: O campo Comment cita um editor ou conversor de imagem conhecido.
+    criterio: O texto não deve conter palavra iniciada pelo nome de nenhum dos 45 editores e conversores de imagem da lista deste perfil.
+    campo: "*@Comment"
+    operador: nao_regex
+    valor: *editores
+
+  - nome: Programa que se declara autor do arquivo (Software)
+    descricao: Mostra o conteúdo do campo Software, seja qual for, porque nenhuma lista de nomes é completa. Avalie se é compatível com a origem alegada.
+    nivel: info
+    se_passa: O arquivo não declara programa no campo Software.
+    se_falha: O arquivo declara o programa abaixo no campo Software.
+    criterio: Campo informativo; é sempre mostrado quando existe.
+    campo: "*@Software"
+    operador: nao_existe
+
+  - nome: Observação declarada no campo Comment
+    descricao: Mostra o conteúdo do campo Comment, seja qual for, porque pode trazer o nome do programa ou os parâmetros usados.
+    nivel: info
+    se_passa: O arquivo não traz campo Comment.
+    se_falha: O arquivo traz o texto abaixo no campo Comment.
+    criterio: Campo informativo; é sempre mostrado quando existe.
+    campo: "*@Comment"
+    operador: nao_existe
+
+  - nome: Data de modificação gravada (tIME)
+    descricao: O chunk tIME guarda o momento da última modificação da imagem, em UTC. Nem todo programa o grava; quando presente, convém compará-lo com as datas do sistema de arquivos e com as demais evidências.
+    nivel: info
+    se_passa: A imagem não tem chunk tIME.
+    se_falha: A imagem tem chunk tIME (data da última modificação), mostrado abaixo.
+    no: tIME
+    operador: nao_existe
+
+  - nome: Dados após o fim da imagem
+    descricao: Depois do chunk IEND pode haver conteúdo anexado ou sobra de gravação anterior. Convém identificar o que é.
+    nivel: aviso
+    se_passa: O arquivo termina junto com a imagem.
+    se_falha: Há dados depois do chunk IEND.
+    sem_diagnostico: [PNG-DADOS-APOS-IEND]

@@ -10,3 +10,6 @@ vfsa-rules = { path = "../vfsa-rules" }
 serde.workspace = true
 serde_json.workspace = true
 minijinja = "2"
+
+[dev-dependencies]
+quick-xml = "0.41"

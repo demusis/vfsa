@@ -173,7 +173,7 @@ fn id3v2(data: &[u8], pos: u64, diags: &mut Vec<Diagnostic>) -> (Node, u64) {
     (node, total)
 }
 
-fn id3v1(data: &[u8], pos: u64) -> Node {
+pub(crate) fn id3v1(data: &[u8], pos: u64) -> Node {
     let b = &data[pos as usize..];
     let txt = |r: std::ops::Range<usize>| Value::Text(b[r].iter().take_while(|c| **c != 0).map(|c| *c as char).collect::<String>().trim_end().to_string());
     Node {

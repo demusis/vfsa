@@ -189,7 +189,7 @@ fn cor_realce(r: Realce) -> Option<Color32> {
 }
 
 pub fn ui(ui: &mut Ui, st: &mut AppState) {
-    let AppState { entries, active, prefs, .. } = st;
+    let AppState { entries, active, prefs, extrair, .. } = st;
     let _ = prefs;
     let Some(doc) = active_doc(entries, *active) else {
         sem_documento(ui);
@@ -413,6 +413,11 @@ pub fn ui(ui: &mut Ui, st: &mut AppState) {
     resp.context_menu(|ui| {
         if ui.add_enabled(sel.range.is_some(), egui::Button::new("Anotar seleção")).clicked() {
             anotar = true;
+            ui.close();
+        }
+        if ui.button("Salvar seleção/intervalo…").clicked() {
+            let r = sel.range.clone().unwrap_or(0..0);
+            extrair.pedido = Some(crate::extrair_ui::Pedido::Formulario { doc: doc.id, offset: r.start, tamanho: r.end - r.start });
             ui.close();
         }
     });

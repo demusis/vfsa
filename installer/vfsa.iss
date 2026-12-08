@@ -1,5 +1,5 @@
 ; Instalador do VFSA (Inno Setup 6). Gerar com installer\build.ps1.
-#define AppVersion "0.1.3"
+#define AppVersion "0.2.0"
 #ifndef BinDir
   #define BinDir "..\target\release"
 #endif

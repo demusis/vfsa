@@ -11,15 +11,21 @@ A ideia de verificar arquivos por políticas vem do [MediaConch](https://github.
 ## O que ele faz
 
 - **Estrutura detalhada:** árvore de nós (caixas, chunks, páginas, elementos, pacotes, quadros) com o offset e o tamanho de cada nó e de cada campo.
-- **Painéis sincronizados:** Explorador, Estrutura, Propriedades, Hex, Perfis, MediaInfo, Gráficos, Comparar, Mensagens e Anotações. Selecionar em um painel leva os outros ao mesmo ponto do arquivo.
+- **Painéis sincronizados:** Explorador, Estrutura, Propriedades, Hex, Perfis, MediaInfo, Quadros, Gráficos, Comparar, Linha do tempo, Mensagens e Anotações. Selecionar em um painel leva os outros ao mesmo ponto do arquivo.
 - **Perfis de verificação:** regras em YAML avaliadas sobre a estrutura e sobre os metadados do MediaInfo. Cada regra termina em *Sem achado*, *Observação*, *Indício*, *Falha* ou *Não avaliada*, com o valor encontrado e o offset.
-- **Lote e caso:** análise de pastas inteiras em paralelo, gravada em um caso (SQLite) com log de auditoria; tabela comparativa exportável em CSV.
+- **Editor de perfis:** criação e edição de regras sem escrever YAML, com prévia ao vivo sobre o arquivo aberto e validação; regras podem ser criadas a partir de um campo ou nó selecionado.
+- **Lote e caso:** análise de pastas inteiras em paralelo, gravada em um caso (SQLite) com log de auditoria; tabela comparativa exportável em CSV, marcação de itens duplicados (mesmo SHA-256) e comparação de um item com o grupo de mesma estrutura.
+- **Reconferência de hashes:** recalcula os hashes dos itens do caso ao fim do exame e aponta o que está íntegro, alterado ou ausente.
 - **Hashes:** SHA-512, SHA-256 e MD5 de cada arquivo.
 - **Assinaturas de origem:** comparação da estrutura de um arquivo com a de arquivos de origem conhecida. É uma medida de proximidade, não uma identificação.
 - **Comparação de dois arquivos:** nós presentes só em um deles, nós em posição diferente e campos com valores diferentes.
 - **Gráficos:** evolução de uma grandeza (tempo, número do quadro, tamanho) ao longo do arquivo, para evidenciar saltos e regressões.
+- **Quadros e GOP:** tipos de quadro I/P/B de H.264/H.265, padrão de GOP predominante e GOPs fora do padrão, com exportação em CSV.
+- **Linha do tempo:** datas declaradas no arquivo e do sistema de arquivos, com a referência de fuso e as incoerências entre elas, apontadas com cautela.
+- **Credenciais de conteúdo (C2PA):** mostra a presença do manifesto e o gerador declarado em JPEG e MP4/MOV, sem validar as assinaturas.
+- **Extração:** grava os bytes de um nó ou intervalo, recupera quadros H.264/H.265 que o índice do MP4/MOV não referencia e exporta a trilha de vídeo, sempre fora da pasta do arquivo analisado.
 - **Anotações:** marcação de trechos com observação do perito, gravadas no caso ou em arquivo.
-- **Laudo:** relatório em HTML pronto para A4, com PDF opcional.
+- **Laudo:** relatório em HTML pronto para A4, com PDF e DOCX opcionais; escolha de itens (com aviso de relatório parcial), trecho hexadecimal das anotações e figuras da aba Gráficos.
 
 Os arquivos analisados são sempre abertos somente para leitura. O programa não grava nada na pasta da evidência por conta própria.
 
@@ -27,18 +33,23 @@ Os arquivos analisados são sempre abertos somente para leitura. O programa não
 
 | Formato | Extensões | O que é detalhado |
 |---|---|---|
-| ISO-BMFF / QuickTime | `.mp4` `.mov` `.3gp` `.m4a` | Caixas e campos; amostras dentro do `mdat`, inclusive em arquivos fragmentados; unidades NAL de H.264/H.265 |
+| ISO-BMFF / QuickTime | `.mp4` `.mov` `.3gp` `.m4a` | Caixas e campos; amostras dentro do `mdat`, inclusive em arquivos fragmentados; unidades NAL de H.264/H.265; credenciais C2PA |
+| HEIC / HEIF / AVIF | `.heic` `.heif` `.avif` | Caixas, itens (`iinf`, `iloc`), propriedades, Exif do item |
 | RIFF | `.wav` `.avi` | Chunks, formato de áudio, cabeçalhos AVI, lista INFO, Broadcast Wave, RF64 |
 | Ogg | `.ogg` `.opus` `.oga` | Páginas com CRC conferido, identificação do codec, comentários |
 | Matroska | `.mkv` `.mka` `.webm` | Elementos conforme o esquema Matroska, CRC-32, unidades NAL dos blocos de vídeo |
 | MPEG-TS | `.ts` `.m2ts` `.mts` | Tabelas PAT/PMT/SDT, início de cada unidade PES com PTS/DTS; todos os pacotes são conferidos |
 | MP3 | `.mp3` `.mp2` | Etiquetas ID3, quadros, cabeçalho Xing/Info/LAME |
-| JPEG | `.jpg` `.jpeg` | Segmentos, tabelas de quantização, Exif, XMP |
+| AAC bruto (ADTS) | `.aac` | Quadros com perfil, taxa de amostragem e canais; ID3 |
+| FLAC | `.flac` | Blocos de metadados, quadros com CRC-8 e CRC-16 conferidos |
+| AMR | `.amr` | Marca (narrowband/wideband) e quadros por tipo |
+| JPEG | `.jpg` `.jpeg` | Segmentos, tabelas de quantização (com qualidade IJG estimada), Exif, XMP, credenciais C2PA |
+| PNG | `.png` | Chunks com CRC-32 conferido, textos, hora da última modificação |
 | DAV (Dahua) | `.dav` | Quadros com canal, número, data/hora do gravador; unidades NAL |
 | MPEG-PS e Hikvision | `.mpg` `.vob` `.ps`, gravações com cabeçalho `IMKH` | Pacotes com o relógio SCR, PES com PTS/DTS, unidades NAL |
 | H.264/H.265 elementar | `.264` `.h264` `.265` `.hevc` | Unidades NAL |
 
-Em formatos não reconhecidos, o programa procura vídeo H.264/H.265 embutido (comum em arquivos proprietários de gravadores) e lista as unidades NAL que encontrar; os cabeçalhos do contêiner entre elas não são interpretados. Quando não há vídeo embutido, informa o tipo do arquivo se a assinatura inicial for conhecida (PNG, FLAC, ASF, ZIP e outros). Em qualquer caso ficam disponíveis o painel Hex e os metadados do MediaInfo.
+Em formatos não reconhecidos, o programa procura vídeo H.264/H.265 embutido (comum em arquivos proprietários de gravadores) e lista as unidades NAL que encontrar; os cabeçalhos do contêiner entre elas não são interpretados. Quando não há vídeo embutido, informa o tipo do arquivo se a assinatura inicial for conhecida (ASF, ZIP e outros). Em qualquer caso ficam disponíveis o painel Hex e os metadados do MediaInfo.
 
 ## Instalação
 
@@ -56,8 +67,9 @@ Baixe o instalador na página de [Releases](https://github.com/demusis/vfsa/rele
 Abra o VFSA e use **Abrir arquivo…**, ou arraste arquivos para a janela. Os menus principais:
 
 - **Arquivo:** abrir, salvar e carregar anotações.
-- **Perfis:** ativar perfis embutidos e carregar perfis próprios (`.yaml`) ou políticas do MediaConch (`.xml`).
-- **Caso:** criar ou abrir um caso, ver a auditoria, gerar o relatório. Com um caso aberto, a aba **Lote** recebe arquivos e pastas.
+- **Perfis:** ativar perfis embutidos, carregar perfis próprios (`.yaml`) ou políticas do MediaConch (`.xml`), e criar ou editar perfis no editor.
+- **Caso:** criar ou abrir um caso, ver a auditoria, reconferir hashes, gerar o relatório. Com um caso aberto, a aba **Lote** recebe arquivos e pastas.
+- **Ferramentas:** salvar bytes, recuperar quadros não referenciados e exportar a trilha de vídeo.
 - **Assinaturas:** criar referências de origem a partir de arquivos conhecidos.
 
 A busca da barra superior procura por nome de nó, valor de campo, texto nos bytes ou bytes em hexadecimal.
@@ -73,15 +85,25 @@ vfsa perfis
 vfsa lote <arquivos e pastas>... --caso <pasta> [--recursivo] [--csv <arquivo>]
 vfsa assinatura criar <nome> <arquivos de referência>...
 vfsa assinatura listar
-vfsa relatorio --caso <pasta> --saida <arquivo.html> [--pdf] [--so-achados]
+vfsa relatorio --caso <pasta> --saida <arquivo.html> [--pdf] [--docx] [--so-achados] [--trechos-hex] [--sobrescrever]
+               [--itens <prefixos de SHA-256>] [--filtro <texto no caminho>]
 vfsa comparar <arquivo A> <arquivo B> [--json]
+vfsa regressao <pasta de amostras> --base <arquivo.json> [--gravar] [--recursivo]
+vfsa extrair <arquivo> --offset <n> --tamanho <n> --saida <arquivo> [--json]
+vfsa extrair <arquivo> --nao-referenciados --saida <arquivo.h264> [--json]
+vfsa extrair <arquivo> --trilha [n] --saida <arquivo> [--json]
+vfsa quadros <arquivo> [--json] [--csv <arquivo>]
+vfsa caso reconferir --caso <pasta> [--json]
+vfsa caso duplicados --caso <pasta>
+vfsa caso datas --caso <pasta> [--csv <arquivo>]
+vfsa datas <arquivo>...
 ```
 
-`vfsa` sem argumentos mostra a ajuda completa. O PDF do relatório é gerado pelo Microsoft Edge em modo sem janela.
+`vfsa` sem argumentos mostra a ajuda completa. O comando `regressao` confere uma pasta de amostras com um instantâneo gravado antes, para verificar se uma versão nova do programa muda resultados sobre um acervo. O PDF do relatório é gerado pelo Microsoft Edge em modo sem janela.
 
 ## Perfis de verificação
 
-O programa traz 15 perfis embutidos, em `crates/vfsa-rules/perfis/`: um de integridade para cada formato e um de indícios de edição para os formatos que registram o programa de gravação.
+O programa traz 21 perfis embutidos, em `crates/vfsa-rules/perfis/`: um de integridade para cada formato e um de indícios de edição para os formatos que registram o programa de gravação.
 
 Um perfil é um arquivo YAML. Exemplo de regra:
 
@@ -134,6 +156,7 @@ O script compila, confere o SHA-256 da DLL do MediaInfo e grava o instalador em 
 | `crates/vfsa-report` | Relatório HTML/PDF |
 | `crates/vfsa-cli` | Linha de comando |
 | `crates/vfsa-gui` | Interface gráfica (egui) |
+| `.github` | Integração contínua (compila e testa o projeto a cada alteração) |
 | `docs` | Guia de uso, também embutido na janela de ajuda |
 | `assets` | Ícone do programa (gerado por `tools/gerar_icone.py`) |
 | `installer` | Script do Inno Setup e geração do instalador |
@@ -146,8 +169,9 @@ O script compila, confere o SHA-256 da DLL do MediaInfo e grava o instalador em 
 - As listas de nomes de editores e conversores dos perfis são um ponto de partida e nunca serão completas; por isso cada perfil também mostra, como observação, o programa que o arquivo declara.
 - Os pesos da similaridade estrutural (60% estrutura, 40% campos) não foram validados com acervo real.
 - Em MP4/MOV, só as primeiras 300.000 amostras de um arquivo são detalhadas.
-- Em MPEG-TS, só aparecem as unidades NAL que começam no primeiro pacote de cada quadro.
-- Em H.265, o tipo de fatia (I/P/B) não é identificado.
+- Em H.265, o tipo de fatia (I/P/B) é identificado só na primeira fatia de cada quadro e depende de o PPS ter sido visto no fluxo.
+- As credenciais C2PA são mostradas, mas as assinaturas não são validadas.
+- Em MPEG-TS e MPEG-PS não são lidas datas internas.
 - O esquema Matroska usado é anterior a alguns elementos recentes, que aparecem como desconhecidos.
 
 ## Licença e créditos
