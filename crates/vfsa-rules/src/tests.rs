@@ -277,7 +277,7 @@ fn perfis_embutidos_carregam_e_avaliam() {
     }
     let (a, f) = (arquivo(), fatos());
     let r = avaliar(&perfis[0], &Documento { arquivo: &a, fatos: Some(&f) });
-    assert_eq!(r.filhos.len(), 16);
+    assert_eq!(r.filhos.len(), 20);
     // "Adobe Premiere" em udta e a trilha com data divergente são apontados
     assert_eq!(r.filhos[0].estado, Estado::Aviso);
     assert!(r.filhos[0].evidencias[0].texto.contains("Adobe Premiere"));

@@ -418,6 +418,7 @@ pub fn datas_internas(arquivo: &ParsedFile) -> Vec<DataRegistrada> {
     if arquivo.format == "DAV" {
         dav(arquivo, &mut out);
     }
+    repetidas(arquivo, &mut out);
     out.truncate(MAX_DATAS);
     out
 }
@@ -716,6 +717,80 @@ fn dav(arquivo: &ParsedFile, out: &mut Vec<DataRegistrada>) {
         let decodificado = f.note.as_deref().unwrap_or("").split(" (").next().unwrap_or("").to_string();
         let d = data(rotulo, Papel::Outra, no, f).ler(&decodificado, Fuso::Local).nota(format!("valor empacotado; relógio do gravador: {decodificado}"));
         out.push(d);
+    }
+}
+
+/// Primeira e última ocorrência de uma data que se repete no fluxo, e quantas há.
+#[derive(Default)]
+struct Extremos<'a> {
+    primeira: Option<(&'a Node, &'a Field)>,
+    ultima: Option<(&'a Node, &'a Field)>,
+    n: usize,
+}
+
+impl<'a> Extremos<'a> {
+    fn ver(&mut self, x: (&'a Node, &'a Field)) {
+        self.n += 1;
+        let legivel = !texto(x.1).starts_with("inválid") && !texto(x.1).contains("BCD inválido");
+        if !legivel {
+            return;
+        }
+        self.primeira.get_or_insert(x);
+        self.ultima = Some(x);
+    }
+}
+
+/// [MDPM do SEI (AVCHD), TDT, TOT].
+fn coletar<'a>(nos: &'a [Node], ext: &mut [Extremos<'a>; 3]) {
+    for n in nos {
+        let k = match n.name.as_str() {
+            "SEI" | "SEI_sufixo" => n.field("mdpm_datetime").map(|f| (0, f)),
+            "TDT" => n.field("utc_time").map(|f| (1, f)),
+            "TOT" => n.field("utc_time").map(|f| (2, f)),
+            _ => None,
+        };
+        if let Some((k, f)) = k {
+            ext[k].ver((n, f));
+        }
+        coletar(&n.children, ext);
+    }
+}
+
+/// Datas que se repetem ao longo do fluxo de vídeo: a data de gravação das
+/// câmeras AVCHD (SEI MDPM, a cada quadro) e a hora da transmissão DVB (TDT e
+/// TOT, a cada poucos segundos). Só a primeira e a última ocorrência; a
+/// primeira de todas é tomada como captura, as demais só se registram.
+const NOTA_TDT: &str = "relógio da emissora: UTC na DVB (Europa), hora local no ISDB (Japão; Brasil, SBTVD); tratado como hora local sem fuso. Numa gravação de transmissão, indica quando foi gravada";
+
+fn repetidas(arquivo: &ParsedFile, out: &mut Vec<DataRegistrada>) {
+    let mut ext: [Extremos; 3] = Default::default();
+    coletar(&arquivo.root, &mut ext);
+    let [mdpm, tdt, tot] = ext;
+    let mut captura = true;
+    for (e, inicio, fim, padrao, nota) in [
+        (mdpm, "Início da gravação (AVCHD MDPM)", "Fim da gravação (AVCHD MDPM)", Fuso::Local, "SEI user_data_unregistered (MDPM)"),
+        (tdt, "Hora da transmissão, primeira TDT", "Hora da transmissão, última TDT", Fuso::Local, NOTA_TDT),
+        (tot, "Hora da transmissão, primeira TOT", "Hora da transmissão, última TOT", Fuso::Local, NOTA_TDT),
+    ] {
+        let mut lista = vec![(e.primeira, inicio)];
+        let distinta = matches!((e.primeira, e.ultima), (Some((a, _)), Some((b, _))) if !std::ptr::eq(a, b));
+        if distinta {
+            lista.push((e.ultima, fim));
+        }
+        for (x, rotulo) in lista {
+            let Some((no, f)) = x else { continue };
+            let papel = if captura { Papel::Captura } else { Papel::Outra };
+            captura = false;
+            let mut d = data(rotulo, papel, no, f).interpretar(padrao).nota(nota).nota(format!("{} ocorrência(s) lida(s); em arquivos muito longos o detalhamento é limitado e a última lida pode não ser a última do arquivo", e.n));
+            if let Some(n) = f.note.as_deref().filter(|n| no.name.starts_with("SEI") && !n.is_empty()) {
+                d = d.nota(n);
+            }
+            // Deslocamentos locais declarados na TOT (descritor local_time_offset).
+            for l in no.fields.iter().filter(|l| l.name.starts_with("local_time_offset")) {
+                d = d.nota(format!("deslocamento local declarado: {}", texto(l)));
+            }
+            out.push(d);
+        }
     }
 }
 
@@ -1101,6 +1176,51 @@ mod testes {
 
     fn tipos(datas: &[DataRegistrada]) -> Vec<(TipoIncoerencia, String)> {
         incoerencias(datas, 2_000_000_000).into_iter().map(|i| (i.tipo, i.texto)).collect()
+    }
+
+    fn no_com(nome: &str, offset: u64, campos: &[(&str, &str)], filhos: Vec<Node>) -> Node {
+        let fields = campos.iter().map(|(n, v)| Field { name: (*n).into(), value: Value::Text((*v).into()), offset, size: 5, note: None }).collect();
+        Node { id: 0, name: nome.into(), path: String::new(), offset, size: 188, header_size: 0, fields, children: filhos }
+    }
+
+    #[test]
+    fn datas_repetidas_no_fluxo() {
+        let sei = |o: u64, t: &str| no_com("PES", o, &[], vec![no_com("SEI", o + 20, &[("mdpm_datetime", t)], vec![])]);
+        let mut f = ParsedFile {
+            format: "MPEG-TS".into(),
+            size: 10_000,
+            root: vec![no_com("bloco", 0, &[], vec![sei(0, "2016-01-09 07:08:32-05:00"), sei(188, "2016-01-09 07:08:33-05:00"), sei(376, "2016-01-09 07:08:35-05:00")])],
+            diagnostics: Vec::new(),
+        };
+        f.finalize();
+        let d = datas_internas(&f);
+        assert_eq!(d.iter().map(|d| (d.rotulo.as_str(), d.papel, d.fuso, d.instante.map(util::iso_utc))).collect::<Vec<_>>(), [
+            ("Início da gravação (AVCHD MDPM)", Papel::Captura, Fuso::Deslocamento(-300), Some("2016-01-09T12:08:32Z".into())),
+            ("Fim da gravação (AVCHD MDPM)", Papel::Outra, Fuso::Deslocamento(-300), Some("2016-01-09T12:08:35Z".into())),
+        ]);
+        assert_eq!((d[0].campo.as_str(), d[0].offset), ("mdpm_datetime", Some(20)));
+        // Início e fim da gravação não são tomados como divergência.
+        assert!(incoerencias(&d, 2_000_000_000).is_empty());
+        // TDT e TOT: sem fuso presumido (UTC na DVB, local no ISDB); a TOT leva
+        // o deslocamento local à nota; a primeira ocorrência ilegível é pulada.
+        let mut f = ParsedFile {
+            format: "MPEG-TS".into(),
+            size: 10_000,
+            root: vec![no_com("bloco", 0, &[], vec![
+                no_com("TDT", 0, &[("utc_time", "inválida: MJD 65535, hora ff:ff:ff")], vec![]),
+                no_com("TDT", 94, &[("utc_time", "2026-12-08 14:30:00")], vec![]),
+                no_com("TOT", 188, &[("utc_time", "2026-12-08 14:30:01"), ("local_time_offset[0]", "BRA, região 0: UTC-03:00")], vec![]),
+            ])],
+            diagnostics: Vec::new(),
+        };
+        f.finalize();
+        let d = datas_internas(&f);
+        assert_eq!(d.iter().map(|d| (d.rotulo.as_str(), d.papel, d.fuso, d.offset)).collect::<Vec<_>>(), [
+            ("Hora da transmissão, primeira TDT", Papel::Captura, Fuso::Local, Some(94)),
+            ("Hora da transmissão, primeira TOT", Papel::Outra, Fuso::Local, Some(188)),
+        ]);
+        assert!(d.iter().all(|d| d.instante.is_some()));
+        assert!(d[1].nota.contains("BRA, região 0: UTC-03:00"));
     }
 
     #[test]

@@ -58,6 +58,7 @@ impl TipoQuadro {
     /// Tipo de um quadro (ou par de campos, no vídeo entrelaçado) com fatias
     /// destes tipos, na ordem: IDR prevalece; senão vale a primeira fatia de
     /// tipo conhecido (um par de campos I+P é quadro-chave, como nos decodificadores).
+    /// Vale para H.264 e H.265, cujos leitores dão o tipo de todas as fatias.
     fn combinar(self, outro: Self) -> Self {
         match (self, outro) {
             (_, TipoQuadro::Idr) | (TipoQuadro::Desconhecido, _) => outro,
@@ -334,6 +335,21 @@ mod tests {
         // Sem padrão predominante, nada é apontado.
         let r = resumo("KPKPPKPPPKPPPPK");
         assert!(r.padrao.is_none() && r.desvios.is_empty());
+    }
+
+    #[test]
+    fn quadro_com_fatias_de_tipos_diferentes() {
+        let q = |nomes: &[&str]| quadros(&[no("quadro", 0, nomes.iter().map(|n| no(n, 0, vec![])).collect())])[0].tipo;
+        // Fatia sem tipo legível não decide; IDR prevalece; senão, a primeira de tipo conhecido.
+        assert_eq!(q(&["slice", "slice_P", "slice_B"]), TipoQuadro::P);
+        assert_eq!(q(&["slice_I", "slice_P"]), TipoQuadro::I);
+        assert_eq!(q(&["slice_B", "IDR"]), TipoQuadro::Idr);
+        assert_eq!(q(&["slice", "slice"]), TipoQuadro::Desconhecido);
+        // Fluxo elementar H.265: segmento seguinte com tipo próprio completa o quadro.
+        let mut seg = no("slice_B", 50, vec![]);
+        seg.fields.push(crate::Field { name: "first_slice_segment_in_pic_flag".into(), value: Value::UInt(0), offset: 0, size: 1, note: None });
+        let v = quadros(&[no("slice", 0, vec![]), seg]);
+        assert_eq!((v.len(), v[0].tipo, v[0].tamanho), (1, TipoQuadro::B, 60));
     }
 
     #[test]

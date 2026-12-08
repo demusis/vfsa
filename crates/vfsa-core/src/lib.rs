@@ -5,6 +5,8 @@
 pub mod adts;
 pub mod amr;
 pub mod c2pa;
+#[cfg(feature = "c2pa-validacao")]
+pub mod c2pa_validacao;
 pub mod dahua;
 pub mod ebml;
 pub mod elementar;
@@ -32,9 +34,12 @@ pub use source::Evidence;
 
 /// Identifica o formato pelo conteúdo e devolve a árvore estrutural.
 /// Nunca falha: conteúdo não reconhecido ou corrompido vira diagnóstico.
-/// Com vídeo H.264/H.265 detalhado, acrescenta a análise de GOP (`gop`).
+/// Com vídeo H.264/H.265 detalhado, acrescenta a análise de GOP (`gop`);
+/// com credencial C2PA, a validação dela (`c2pa_validacao`).
 pub fn parse(data: &[u8]) -> ParsedFile {
     let mut f = parse_formato(data);
+    #[cfg(feature = "c2pa-validacao")]
+    c2pa_validacao::anotar(&mut f, data);
     gop::anotar(&mut f);
     f
 }

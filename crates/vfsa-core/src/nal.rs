@@ -9,9 +9,14 @@
 //! primeira do quadro (`first_mb_in_slice` / `first_slice_segment_in_pic_flag`),
 //! para que o agrupamento em quadros (`gop`) saiba onde cada quadro começa.
 //!
-//! O tipo da fatia do H.265 depende do PPS a que ela se refere; por isso as
-//! funções `*_com` recebem um `Contexto` que guarda os PPS vistos no fluxo
-//! (e os da configuração `hvcC`). Sem o PPS, o tipo não é informado.
+//! O tipo da fatia do H.265 depende do PPS a que ela se refere (e, nos
+//! segmentos que não são o primeiro do quadro, do tamanho da imagem no SPS);
+//! por isso as funções `*_com` recebem um `Contexto` que guarda os SPS e PPS
+//! vistos no fluxo (e os da configuração `hvcC`). Sem eles, o tipo não é
+//! informado. Segmentos dependentes herdam o tipo do segmento anterior.
+//!
+//! No SEI, além do texto do codificador, lê-se a data de gravação das câmeras
+//! AVCHD (`user_data_unregistered` MDPM).
 
 use crate::model::{Field, Node, Value};
 use std::collections::HashMap;
@@ -31,13 +36,24 @@ fn field(name: &str, value: Value, offset: u64, size: u64, note: Option<String>)
     Field { name: name.into(), value, offset, size, note }
 }
 
+/// O que um PPS do H.265 diz sobre o cabeçalho das fatias que o usam.
+#[derive(Debug, Clone, Copy)]
+struct Pps {
+    /// `num_extra_slice_header_bits`, que antecedem `slice_type`.
+    extras: u8,
+    /// `dependent_slice_segments_enabled_flag`.
+    dependentes: bool,
+    sps: u64,
+}
+
 /// Estado de um fluxo de vídeo que atravessa as unidades NAL.
 #[derive(Debug, Clone, Default)]
 pub struct Contexto {
-    /// PPS do H.265 -> `num_extra_slice_header_bits`, que antecede
-    /// `slice_type` na primeira fatia do quadro. (`dependent_slice_segments_enabled_flag`
-    /// só importaria para as fatias seguintes, cujo tipo não é lido.)
-    pps: HashMap<u64, u8>,
+    pps: HashMap<u64, Pps>,
+    /// SPS do H.265 -> bits de `slice_segment_address` (Ceil(Log2(PicSizeInCtbsY))).
+    sps: HashMap<u64, u8>,
+    /// Tipo da última fatia independente do H.265, herdado pelas dependentes.
+    ultima: Option<&'static str>,
 }
 
 impl Contexto {
@@ -53,32 +69,93 @@ impl Contexto {
         c
     }
 
-    /// Registra um PPS do H.265 (as demais unidades são ignoradas).
+    /// Registra um SPS ou PPS do H.265 (as demais unidades são ignoradas).
     fn observar(&mut self, codec: Codec, corpo: &[u8]) {
-        if codec != Codec::H265 || corpo.len() < 3 || (corpo[0] >> 1) & 0x3F != 34 {
+        if codec != Codec::H265 || corpo.len() < 3 {
             return;
         }
-        let (r, n) = rbsp(&corpo[2..]);
-        let r = &r[..n];
-        let mut bit = 0;
-        let lido = (|| {
-            let id = ue(r, &mut bit)?;
-            ue(r, &mut bit)?; // pps_seq_parameter_set_id
-            bits(r, &mut bit, 2)?; // dependent_slice_segments_enabled_flag, output_flag_present_flag
-            Some((id, bits(r, &mut bit, 3)? as u8))
-        })();
-        if let Some((id, p)) = lido.filter(|(id, _)| *id < 64) {
-            self.pps.insert(id, p);
+        match (corpo[0] >> 1) & 0x3F {
+            33 => {
+                if let Some((id, n)) = sps_hevc(corpo) {
+                    self.sps.insert(id, n);
+                }
+            }
+            34 => {
+                let (r, n) = rbsp::<RBSP>(&corpo[2..]);
+                let r = &r[..n];
+                let mut bit = 0;
+                let lido = (|| {
+                    let id = ue(r, &mut bit)?;
+                    let sps = ue(r, &mut bit)?;
+                    let dependentes = bits(r, &mut bit, 1)? == 1;
+                    bits(r, &mut bit, 1)?; // output_flag_present_flag
+                    Some((id, Pps { extras: bits(r, &mut bit, 3)? as u8, dependentes, sps }))
+                })();
+                if let Some((id, p)) = lido.filter(|(id, p)| *id < 64 && p.sps < 16) {
+                    self.pps.insert(id, p);
+                }
+            }
+            _ => {}
         }
     }
 }
 
-/// Até `RBSP` bytes do início de `b`, sem os bytes de prevenção de emulação
+/// SPS do H.265: `sps_seq_parameter_set_id` e o número de bits de
+/// `slice_segment_address`, que depende do tamanho da imagem em CTBs.
+fn sps_hevc(corpo: &[u8]) -> Option<(u64, u8)> {
+    let (r, n) = rbsp::<SPS>(corpo.get(2..)?);
+    let r = &r[..n];
+    let mut bit = 4; // sps_video_parameter_set_id
+    let sub = bits(r, &mut bit, 3)? as usize; // sps_max_sub_layers_minus1
+    bit += 1 + 96; // sps_temporal_id_nesting_flag e o general_profile_tier_level
+    let mut presentes = Vec::with_capacity(sub);
+    for _ in 0..sub {
+        presentes.push((bits(r, &mut bit, 1)? == 1, bits(r, &mut bit, 1)? == 1));
+    }
+    if sub > 0 {
+        bit += 2 * (8 - sub);
+    }
+    for (perfil, nivel) in presentes {
+        bit += if perfil { 88 } else { 0 } + if nivel { 8 } else { 0 };
+    }
+    let id = ue(r, &mut bit)?;
+    if ue(r, &mut bit)? == 3 {
+        bit += 1; // separate_colour_plane_flag
+    }
+    let (largura, altura) = (ue(r, &mut bit)?, ue(r, &mut bit)?);
+    if bits(r, &mut bit, 1)? == 1 {
+        for _ in 0..4 {
+            ue(r, &mut bit)?; // conformance_window
+        }
+    }
+    for _ in 0..3 {
+        ue(r, &mut bit)?; // profundidades de bits e log2_max_pic_order_cnt_lsb_minus4
+    }
+    let ordem = bits(r, &mut bit, 1)? == 1;
+    for _ in 0..if ordem { sub + 1 } else { 1 } {
+        for _ in 0..3 {
+            ue(r, &mut bit)?;
+        }
+    }
+    let ctb = 3 + ue(r, &mut bit)? + ue(r, &mut bit)?;
+    if id > 15 || !(4..=6).contains(&ctb) || largura == 0 || altura == 0 || largura > 1 << 16 || altura > 1 << 16 {
+        return None;
+    }
+    let lado = 1u64 << ctb;
+    let ctbs = largura.div_ceil(lado) * altura.div_ceil(lado);
+    // Ceil(Log2(ctbs)).
+    Some((id, (64 - (ctbs - 1).leading_zeros()) as u8))
+}
+
+/// Bytes do RBSP lidos para o SPS do H.265.
+const SPS: usize = 128;
+
+/// Até `N` bytes do início de `b`, sem os bytes de prevenção de emulação
 /// (o `03` de cada sequência `00 00 03`).
-fn rbsp(b: &[u8]) -> ([u8; RBSP], usize) {
-    let (mut out, mut n, mut zeros) = ([0u8; RBSP], 0usize, 0u8);
+fn rbsp<const N: usize>(b: &[u8]) -> ([u8; N], usize) {
+    let (mut out, mut n, mut zeros) = ([0u8; N], 0usize, 0u8);
     for &x in b {
-        if n == RBSP {
+        if n == N {
             break;
         }
         if zeros >= 2 && x == 3 {
@@ -130,9 +207,9 @@ struct Fatia {
     continuacao: Option<u64>,
 }
 
-fn fatia(codec: Codec, corpo: &[u8], ctx: &Contexto) -> Fatia {
+fn fatia(codec: Codec, corpo: &[u8], ctx: &mut Contexto) -> Fatia {
     let cab = if codec == Codec::H264 { 1 } else { 2 };
-    let (r, n) = rbsp(corpo.get(cab..).unwrap_or(&[]));
+    let (r, n) = rbsp::<RBSP>(corpo.get(cab..).unwrap_or(&[]));
     let r = &r[..n];
     let mut bit = 0;
     match codec {
@@ -151,25 +228,35 @@ fn fatia(codec: Codec, corpo: &[u8], ctx: &Contexto) -> Fatia {
         Codec::H265 => {
             let tipo = (corpo[0] >> 1) & 0x3F;
             let Some(primeira) = bits(r, &mut bit, 1) else { return Fatia { letra: None, continuacao: None } };
-            if primeira == 0 {
-                // Segmento seguinte do quadro: o tipo seria lido depois de
-                // slice_segment_address, cujo tamanho depende do SPS.
-                return Fatia { letra: None, continuacao: Some(0) };
-            }
             let letra = (|| {
                 if (16..=23).contains(&tipo) {
                     bits(r, &mut bit, 1)?; // no_output_of_prior_pics_flag
                 }
-                let extras = *ctx.pps.get(&ue(r, &mut bit)?)?;
-                bits(r, &mut bit, extras as usize)?;
-                match ue(r, &mut bit)? {
-                    0 => Some("B"),
-                    1 => Some("P"),
-                    2 => Some("I"),
-                    _ => None,
+                let pps = *ctx.pps.get(&ue(r, &mut bit)?)?;
+                if primeira == 0 {
+                    // Segmento seguinte do quadro: o segmento dependente herda o
+                    // tipo do anterior; o tamanho do endereço vem do SPS.
+                    let dependente = pps.dependentes && bits(r, &mut bit, 1)? == 1;
+                    let n = *ctx.sps.get(&pps.sps)?;
+                    bits(r, &mut bit, n as usize)?; // slice_segment_address
+                    if dependente {
+                        return ctx.ultima;
+                    }
                 }
+                bits(r, &mut bit, pps.extras as usize)?;
+                let l = match ue(r, &mut bit)? {
+                    0 => "B",
+                    1 => "P",
+                    2 => "I",
+                    _ => return None,
+                };
+                ctx.ultima = Some(l);
+                Some(l)
             })();
-            Fatia { letra, continuacao: None }
+            if letra.is_none() {
+                ctx.ultima = None;
+            }
+            Fatia { letra, continuacao: (primeira == 0).then_some(0) }
         }
     }
 }
@@ -217,39 +304,116 @@ fn nome(codec: Codec, corpo: &[u8], f: Option<&Fatia>) -> String {
     }
 }
 
+/// Bytes de SEI lidos (sem prevenção de emulação).
+const MAX_SEI: usize = 64 * 1024;
+/// `user_data_unregistered` das câmeras AVCHD (Sony, Panasonic, Canon): UUID e assinatura.
+const UUID_MDPM: [u8; 20] = *b"\x17\xee\x8c\x60\xf8\x4d\x11\xd9\x8c\xd6\x08\x00\x20\x0c\x9a\x66MDPM";
+
+/// Offset no arquivo do byte `k` do corpo, que pode estar repartido em
+/// trechos `(offset, bytes)` (MPEG-TS); além dos trechos, segue o último.
+fn posicao(trechos: &[(u64, usize)], mut k: usize) -> u64 {
+    for (i, &(off, n)) in trechos.iter().enumerate() {
+        if k < n || i + 1 == trechos.len() {
+            return off + k as u64;
+        }
+        k -= n;
+    }
+    k as u64
+}
+
+/// Byte BCD (dois dígitos decimais).
+fn bcd(b: u8) -> Option<u32> {
+    (b >> 4 < 10 && b & 0x0F < 10).then(|| (b >> 4) as u32 * 10 + (b & 0x0F) as u32)
+}
+
+/// Data e hora de gravação do MDPM (tabela MDPM do ExifTool): a etiqueta 0x18
+/// traz fuso, ano (2 bytes) e mês; a 0x19, seguinte, dia, hora, minuto e
+/// segundo, tudo em BCD. Fuso: 0x20 sinal negativo, bits 1–4 horas, 0x01
+/// meia hora, 0x40 horário de verão. Devolve (posição de 0x18 em `p`, texto, nota).
+fn mdpm(p: &[u8]) -> Option<(usize, String, String)> {
+    let n = *p.get(20)? as usize;
+    let entradas: Vec<&[u8]> = p.get(21..)?.chunks_exact(5).take(n).collect();
+    let k = entradas.windows(2).position(|w| w[0][0] == 0x18 && w[1][0] == 0x19)?;
+    let b: Vec<u8> = [&entradas[k][1..], &entradas[k + 1][1..]].concat();
+    let pos = 21 + 5 * k;
+    let lido = (|| {
+        let (a, mo, d, h, mi, s) = (bcd(b[1])? * 100 + bcd(b[2])?, bcd(b[3])?, bcd(b[4])?, bcd(b[5])?, bcd(b[6])?, bcd(b[7])?);
+        Some(format!("{a:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}"))
+    })();
+    let Some(mut texto) = lido else {
+        let hex: Vec<String> = b.iter().map(|x| format!("{x:02x}")).collect();
+        return Some((pos, format!("BCD inválido: {}", hex.join(" ")), "data e hora de gravação (AVCHD/MDPM) ilegível".into()));
+    };
+    let tz = b[0];
+    let horas = (tz >> 1) & 0x0F;
+    let mut nota = "data e hora de gravação (AVCHD/MDPM), relógio da câmera".to_string();
+    if horas <= 14 {
+        let fuso = format!("{}{horas:02}:{}", if tz & 0x20 != 0 { '-' } else { '+' }, if tz & 1 != 0 { "30" } else { "00" });
+        texto.push_str(&fuso);
+        nota.push_str(&format!("; fuso declarado UTC{fuso}"));
+    }
+    if tz & 0x40 != 0 {
+        nota.push_str("; indicador de horário de verão ligado");
+    }
+    Some((pos, texto, nota))
+}
+
 /// Mensagens de um SEI: tipos presentes e, se houver, o texto de
-/// `user_data_unregistered` (onde x264, x265 e outros gravam nome e opções).
-fn sei(corpo: &[u8], base: u64, cab: usize, fields: &mut Vec<Field>) {
-    let mut i = cab;
+/// `user_data_unregistered` (onde x264, x265 e outros gravam nome e opções)
+/// ou a data de gravação das câmeras AVCHD (`mdpm_datetime`).
+fn sei(corpo: &[u8], trechos: &[(u64, usize)], cab: usize, fields: &mut Vec<Field>) {
+    // RBSP com a posição de cada byte no corpo.
+    let (mut r, mut idx, mut zeros) = (Vec::new(), Vec::new(), 0u8);
+    for (k, &x) in corpo.iter().enumerate().skip(cab).take(MAX_SEI) {
+        if zeros >= 2 && x == 3 {
+            zeros = 0;
+            continue;
+        }
+        zeros = if x == 0 { zeros.saturating_add(1) } else { 0 };
+        r.push(x);
+        idx.push(k);
+    }
+    // Offset e tamanho do trecho r[a..b] no arquivo.
+    let onde = |a: usize, b: usize| {
+        let ini = posicao(trechos, idx[a]);
+        (ini, posicao(trechos, idx[b - 1]) + 1 - ini)
+    };
+    let mut i = 0;
     let mut tipos = Vec::new();
-    while i + 2 <= corpo.len() && corpo[i] != 0x80 && tipos.len() < 32 {
+    while i + 2 <= r.len() && r[i] != 0x80 && tipos.len() < 32 {
         let (mut tipo, mut tam) = (0usize, 0usize);
-        while corpo.get(i) == Some(&0xFF) {
+        while r.get(i) == Some(&0xFF) {
             tipo += 255;
             i += 1;
         }
-        tipo += *corpo.get(i).unwrap_or(&0) as usize;
+        tipo += *r.get(i).unwrap_or(&0) as usize;
         i += 1;
-        while corpo.get(i) == Some(&0xFF) {
+        while r.get(i) == Some(&0xFF) {
             tam += 255;
             i += 1;
         }
-        tam += *corpo.get(i).unwrap_or(&0) as usize;
+        tam += *r.get(i).unwrap_or(&0) as usize;
         i += 1;
-        let Some(p) = corpo.get(i..i + tam) else { break };
+        let Some(p) = r.get(i..i + tam) else { break };
         tipos.push(tipo.to_string());
-        if tipo == 5 && p.len() > 16 {
+        if tipo == 5 && p.len() > 20 && p[..20] == UUID_MDPM {
+            if let Some((k, texto, nota)) = mdpm(p) {
+                let (off, n) = onde(i + k, i + k + 10);
+                fields.push(field("mdpm_datetime", Value::Text(texto), off, n, Some(nota)));
+            }
+        } else if tipo == 5 && p.len() > 16 {
             let t = &p[16..];
             let imprimiveis = t.iter().filter(|c| (0x20..0x7F).contains(*c)).count();
             if imprimiveis * 10 >= t.len() * 9 {
                 let texto: String = t.iter().filter(|c| (0x20..0x7F).contains(*c)).take(4096).map(|c| *c as char).collect();
-                fields.push(field("user_data", Value::Text(texto.trim().to_string()), base + (i + 16) as u64, t.len() as u64, None));
+                let (off, n) = onde(i + 16, i + tam);
+                fields.push(field("user_data", Value::Text(texto.trim().to_string()), off, n, None));
             }
         }
         i += tam;
     }
     if !tipos.is_empty() {
-        fields.push(field("payload_types", Value::Text(tipos.join(" ")), base + cab as u64, 1, None));
+        fields.push(field("payload_types", Value::Text(tipos.join(" ")), posicao(trechos, cab), 1, None));
     }
 }
 
@@ -257,30 +421,30 @@ fn sei(corpo: &[u8], base: u64, cab: usize, fields: &mut Vec<Field>) {
 /// de início); `corpo_ini..fim`: a unidade em si.
 fn no(data: &[u8], inicio: u64, corpo_ini: u64, fim: u64, codec: Codec, ctx: &mut Contexto) -> Node {
     let corpo = &data[corpo_ini as usize..fim as usize];
-    no_de(corpo, corpo, inicio, corpo_ini, fim, codec, ctx)
+    no_de(corpo, &[(corpo_ini, corpo.len())], inicio, corpo_ini, fim, codec, ctx)
 }
 
 /// Nó de uma unidade cujo corpo pode estar repartido no arquivo (MPEG-TS).
-/// `cabeca`: o início do corpo, já reunido; `contiguo`: os bytes do corpo
-/// presentes a partir de `corpo_ini` até `fim`, dos quais saem os campos
-/// (que precisam de offset real).
-pub(crate) fn no_de(cabeca: &[u8], contiguo: &[u8], inicio: u64, corpo_ini: u64, fim: u64, codec: Codec, ctx: &mut Contexto) -> Node {
+/// `cabeca`: o início do corpo, já reunido; `trechos`: onde estão no arquivo
+/// os bytes de `cabeca`, como `(offset, bytes)` em ordem (para os offsets
+/// reais dos campos); `corpo_ini..fim`: o trecho do nó.
+pub(crate) fn no_de(cabeca: &[u8], trechos: &[(u64, usize)], inicio: u64, corpo_ini: u64, fim: u64, codec: Codec, ctx: &mut Contexto) -> Node {
     ctx.observar(codec, cabeca);
     let f = cabeca.first().filter(|b| e_fatia(codec, **b)).map(|_| fatia(codec, cabeca, ctx));
     let nome = nome(codec, cabeca, f.as_ref());
     let cab = if codec == Codec::H264 { 1 } else { 2 };
     let mut fields = Vec::new();
     match nome.as_str() {
-        "SPS" if codec == Codec::H264 && contiguo.len() >= 4 => {
-            fields.push(field("profile_idc", Value::UInt(contiguo[1] as u64), corpo_ini + 1, 1, None));
-            fields.push(field("level_idc", Value::UInt(contiguo[3] as u64), corpo_ini + 3, 1, None));
+        "SPS" if codec == Codec::H264 && cabeca.len() >= 4 => {
+            fields.push(field("profile_idc", Value::UInt(cabeca[1] as u64), posicao(trechos, 1), 1, None));
+            fields.push(field("level_idc", Value::UInt(cabeca[3] as u64), posicao(trechos, 3), 1, None));
         }
-        "SEI" | "SEI_sufixo" => sei(contiguo, corpo_ini, cab, &mut fields),
+        "SEI" | "SEI_sufixo" => sei(cabeca, trechos, cab, &mut fields),
         _ => {}
     }
-    if let Some(v) = f.and_then(|f| f.continuacao).filter(|_| contiguo.len() > cab) {
+    if let Some(v) = f.and_then(|f| f.continuacao).filter(|_| cabeca.len() > cab) {
         let nome = if codec == Codec::H264 { "first_mb_in_slice" } else { "first_slice_segment_in_pic_flag" };
-        fields.push(field(nome, Value::UInt(v), corpo_ini + cab as u64, 1, Some("fatia seguinte do mesmo quadro".into())));
+        fields.push(field(nome, Value::UInt(v), posicao(trechos, cab), 1, Some("fatia seguinte do mesmo quadro".into())));
     }
     let size = fim - inicio;
     Node { id: 0, name: nome, path: String::new(), offset: inicio, size, header_size: (corpo_ini - inicio + cab as u64).min(size), fields, children: Vec::new() }
@@ -565,6 +729,107 @@ mod tests {
         for k in 0..hvcc.len() {
             let _ = Contexto::da_configuracao(Codec::H265, &hvcc[..k]);
             let _ = configuracao(Codec::H264, &hvcc[..k]);
+        }
+    }
+
+    /// SPS 0 do H.265, 1920x1080 em CTBs de 64 (30x17 = 510 CTBs: endereço de 9 bits),
+    /// com `sub` subcamadas a mais (com perfil e nível).
+    fn sps_hevc_teste(sub: u64) -> Vec<u8> {
+        let mut b = Bits::default().u(4, 0).u(3, sub).u(1, 1).u(32, 0).u(32, 0).u(32, 0);
+        for _ in 0..sub {
+            b = b.u(2, 0b11);
+        }
+        if sub > 0 {
+            b = b.u(2 * (8 - sub as usize), 0);
+        }
+        for _ in 0..sub {
+            b = b.u(32, 0).u(32, 0).u(24, 0).u(8, 0);
+        }
+        b = b.ue(0).ue(1).ue(1920).ue(1080).u(1, 0).ue(0).ue(0).ue(4).u(1, 1);
+        for _ in 0..=sub {
+            b = b.ue(0).ue(0).ue(0);
+        }
+        b.ue(0).ue(3).nal(&[33 << 1, 1])
+    }
+
+    /// Segmento seguinte de quadro H.265 (PPS 4, com segmentos dependentes e 2 bits extras).
+    fn segmento_hevc(dependente: bool, endereco: u64, tipo: u64) -> Vec<u8> {
+        let b = Bits::default().u(1, 0).ue(4).u(1, dependente as u64).u(9, endereco);
+        let b = if dependente { b } else { b.u(2, 0).ue(tipo) };
+        b.u(8, 0xFF).nal(&[1 << 1, 1])
+    }
+
+    #[test]
+    fn h265_tipo_de_todas_as_fatias() {
+        let pps = Bits::default().ue(4).ue(0).u(1, 1).u(1, 0).u(3, 2).u(16, 0).nal(&[34 << 1, 1]);
+        for sub in [0, 2] {
+            let sps = sps_hevc_teste(sub);
+            assert_eq!(sps_hevc(&sps), Some((0, 9)), "sub {sub}");
+            // Quadro: primeira fatia I, segmento P, segmento dependente (herda P);
+            // depois primeira fatia B e segmento dependente (herda B).
+            let unidades = [sps.clone(), pps.clone(), fatia_hevc(1, true, 4, 2, 0), segmento_hevc(false, 255, 1), segmento_hevc(true, 300, 0), fatia_hevc(1, true, 4, 0, 0), segmento_hevc(true, 509, 0)];
+            let dados = com_tamanho(&unidades.iter().map(|u| u.as_slice()).collect::<Vec<_>>());
+            let n = length_prefixed(&dados, 0, dados.len() as u64, 4, Codec::H265);
+            assert_eq!(nomes(&n), ["SPS", "PPS", "slice_I", "slice_P", "slice_P", "slice_B", "slice_B"]);
+            assert!(n[3].field("first_slice_segment_in_pic_flag").is_some() && n[2].field("first_slice_segment_in_pic_flag").is_none());
+        }
+        // Sem o SPS, o segmento seguinte fica sem tipo.
+        let dados = com_tamanho(&[&pps, &fatia_hevc(1, true, 4, 2, 0), &segmento_hevc(false, 3, 1)]);
+        assert_eq!(nomes(&length_prefixed(&dados, 0, dados.len() as u64, 4, Codec::H265)), ["PPS", "slice_I", "slice"]);
+        // Dependente após fatia de tipo ilegível não herda tipo antigo.
+        let dados = com_tamanho(&[&sps_hevc_teste(0), &pps, &fatia_hevc(1, true, 4, 1, 0), &fatia_hevc(1, true, 4, 7, 0), &segmento_hevc(true, 3, 0)]);
+        assert_eq!(nomes(&length_prefixed(&dados, 0, dados.len() as u64, 4, Codec::H265)), ["SPS", "PPS", "slice_P", "slice", "slice"]);
+        // SPS truncado ou absurdo não derruba.
+        let sps = sps_hevc_teste(1);
+        for k in 0..sps.len() {
+            let _ = sps_hevc(&sps[..k]);
+        }
+    }
+
+    /// SEI com `user_data_unregistered` MDPM: etiquetas (tag, 4 bytes).
+    fn sei_mdpm(etiquetas: &[(u8, [u8; 4])]) -> Vec<u8> {
+        let mut p = UUID_MDPM.to_vec();
+        p.push(etiquetas.len() as u8);
+        for (t, v) in etiquetas {
+            p.push(*t);
+            p.extend(v);
+        }
+        let mut b = Bits::default().u(8, 5).u(8, p.len() as u64);
+        for x in p {
+            b = b.u(8, x as u64);
+        }
+        b.nal(&[0x06])
+    }
+
+    #[test]
+    fn data_de_gravacao_avchd() {
+        // Etiqueta 0x13 com zeros: prevenção de emulação antes da data.
+        let sei = sei_mdpm(&[(0x13, [0, 0, 0, 1]), (0x18, [0x2A, 0x20, 0x16, 0x01]), (0x19, [0x09, 0x07, 0x08, 0x32]), (0x70, [1, 2, 3, 4])]);
+        assert!(sei.windows(3).any(|w| w == [0, 0, 3]));
+        let dados = com_tamanho(&[&sei]);
+        let n = length_prefixed(&dados, 0, dados.len() as u64, 4, Codec::H264);
+        let f = n[0].field("mdpm_datetime").unwrap();
+        assert_eq!(f.value, Value::Text("2016-01-09 07:08:32-05:00".into()));
+        // Offset real da etiqueta 0x18, depois do byte 03 inserido.
+        let pos = dados.windows(5).position(|w| w == [0x18, 0x2A, 0x20, 0x16, 0x01]).unwrap() as u64;
+        assert_eq!((f.offset, f.size), (pos, 10));
+        assert!(f.note.as_deref().unwrap().contains("UTC-05:00"));
+        assert_eq!(n[0].field("payload_types").unwrap().value, Value::Text("5".into()));
+        // Fuso positivo com meia hora e horário de verão.
+        let sei = sei_mdpm(&[(0x18, [0x40 | 0x0B, 0x20, 0x26, 0x12]), (0x19, [0x31, 0x23, 0x59, 0x59])]);
+        let n = annex_b(&[&[0, 0, 1][..], &sei].concat(), 0, sei.len() as u64 + 3, Codec::H264);
+        let f = n[0].field("mdpm_datetime").unwrap();
+        assert_eq!(f.value, Value::Text("2026-12-31 23:59:59+05:30".into()));
+        assert!(f.note.as_deref().unwrap().contains("horário de verão"));
+        // BCD inválido: valor bruto; 0x19 fora de sequência: ignorado.
+        let sei = sei_mdpm(&[(0x18, [0, 0x20, 0x1A, 0x01]), (0x19, [1, 2, 3, 4])]);
+        let n = annex_b(&[&[0, 0, 1][..], &sei].concat(), 0, sei.len() as u64 + 3, Codec::H264);
+        assert!(n[0].field("mdpm_datetime").unwrap().value.to_string().starts_with("BCD inválido"));
+        let sei = sei_mdpm(&[(0x18, [0, 0x20, 0x16, 0x01]), (0x13, [1, 2, 3, 4]), (0x19, [1, 2, 3, 4])]);
+        let n = annex_b(&[&[0, 0, 1][..], &sei].concat(), 0, sei.len() as u64 + 3, Codec::H264);
+        assert!(n[0].field("mdpm_datetime").is_none());
+        for k in 0..sei.len() {
+            let _ = annex_b(&[&[0, 0, 1][..], &sei[..k]].concat(), 0, k as u64 + 3, Codec::H264);
         }
     }
 

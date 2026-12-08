@@ -122,7 +122,7 @@ O que costuma interessar ao exame:
 | RIFF | `.wav` `.avi` | Chunks, formato de áudio, cabeçalhos AVI, lista INFO, Broadcast Wave |
 | Ogg | `.ogg` `.opus` `.oga` | Páginas com soma de verificação conferida, codec, comentários |
 | Matroska | `.mkv` `.mka` `.webm` | Elementos conforme o esquema, CRC-32, unidades NAL |
-| MPEG-TS | `.ts` `.m2ts` `.mts` | Tabelas PAT/PMT/SDT, unidades PES com PTS/DTS |
+| MPEG-TS | `.ts` `.m2ts` `.mts` | Tabelas PAT/PMT/SDT/TDT/TOT, unidades PES com PTS/DTS, data de gravação AVCHD |
 | MP3 | `.mp3` `.mp2` | Etiquetas ID3, quadros, cabeçalho Xing/Info/LAME |
 | AAC bruto (ADTS) | `.aac` | Quadros com perfil, taxa de amostragem e canais; ID3 |
 | FLAC | `.flac` | Blocos de metadados, quadros com CRC-8 e CRC-16 conferidos |
@@ -149,7 +149,15 @@ No PNG e no FLAC há um limite de nós detalhados, para não gerar árvores giga
 
 Algumas câmeras, programas de edição e geradores de imagem gravam no arquivo um **manifesto C2PA** (as "credenciais de conteúdo"): um registro, assinado digitalmente, de quem gerou o conteúdo e de que ações foram feitas nele. O VFSA reconhece o manifesto em JPEG e em MP4/MOV, mostra que ele existe e lista o **gerador declarado**, as asserções e as ações que o manifesto informa. No perfil de indícios de edição, a regra "Credenciais de conteúdo (C2PA)" traz essas informações como observação.
 
-> O VFSA **não valida as assinaturas** do manifesto. Ele mostra o que está declarado, não que seja autêntico. Um manifesto pode ter sido copiado de outro arquivo, e a ausência de manifesto é comum e nada prova. Para validar, use uma ferramenta própria de verificação C2PA.
+O VFSA também **valida o manifesto ativo**, sem acesso à rede, com o SDK de código aberto da C2PA (c2pa-rs). O nó **Validação C2PA** mostra:
+
+- **assinatura**: se a assinatura digital da declaração confere (não conferir indica manifesto modificado depois de assinado);
+- **vínculo com o conteúdo**: se o hash registrado na assinatura confere com os bytes atuais (não conferir indica que o conteúdo mudou depois da assinatura: edição, recompressão, regravação de metadados ou corrupção);
+- o assinante e o emissor do certificado, a data da assinatura, o gerador, as ações declaradas e os códigos de validação padronizados.
+
+O perfil de indícios de edição (JPEG e MP4/MOV) traz regras para cada um desses pontos. Em arquivos sem credencial essas regras aparecem como "não avaliada".
+
+> **Credencial válida não atesta a veracidade do conteúdo.** Mostra só que os bytes cobertos não mudaram desde a assinatura. O VFSA não usa lista de confiança de certificados: o nome do assinante é o declarado no próprio certificado e não foi confirmado, e qualquer pessoa pode gerar um certificado com qualquer nome. A ausência de manifesto é comum e nada prova. Só o manifesto ativo é validado; os manifestos dos ingredientes (arquivos de origem) não são. Em vídeos grandes, conferir o hash exige ler o arquivo inteiro e pode levar alguns segundos.
 
 ## Qualidade estimada do JPEG
 
@@ -360,9 +368,10 @@ Só são lidos campos que os leitores já mostram na estrutura:
 - **RIFF**: `IDIT`, `ICRD` e a data de origem do Broadcast Wave.
 - **Matroska**: `DateUTC` do segmento.
 - **DAV**: o relógio do gravador, lido de alguns quadros (o primeiro e outros escolhidos).
+- **MPEG-TS**: em gravações de câmeras AVCHD (`.MTS`/`.M2TS` de Sony, Panasonic, Canon), a data e a hora de gravação que a câmera grava no vídeo H.264 (bloco MDPM), com fuso e horário de verão, no início e no fim da gravação; em transmissões de TV, o horário das tabelas TDT/TOT, a primeira e a última ocorrência. Esse horário é UTC no padrão europeu (DVB), mas hora local no ISDB (Japão e TV digital brasileira), e o arquivo não diz qual é: o VFSA o trata como hora local sem fuso. Em gravações muito longas, a "última" ocorrência é a última lida, que pode não ser a última do arquivo.
 - **Sistema de arquivos**: criação e modificação do arquivo.
 
-**MPEG-TS e MPEG-PS não têm datas lidas.** Para esses formatos a aba não mostra datas internas.
+**MPEG-PS não tem datas lidas**, exceto se o vídeo H.264 embutido trouxer o bloco MDPM.
 
 ## Interna ou do sistema de arquivos
 
@@ -526,7 +535,7 @@ Em `Itens do relatório`, escolha entre todos os itens do caso, só os visíveis
 - `Somente achados` omite as regras sem achado, para um relatório mais curto.
 - `Incluir trecho hexadecimal das anotações` acrescenta, para cada anotação com intervalo de bytes, até 256 bytes (hex e ASCII) lidos do arquivo original na hora de gerar o relatório.
 - `Gerar também PDF` usa o Microsoft Edge, sem abrir janela, e leva alguns segundos.
-- `Gerar também DOCX` produz o mesmo conteúdo em Word. As figuras entram no DOCX como **tabela-resumo**: o gráfico em si fica no HTML e no PDF.
+- `Gerar também DOCX` produz o mesmo conteúdo em Word. As figuras entram no DOCX como imagem, seguidas da tabela-resumo.
 
 ## Figuras
 
@@ -599,9 +608,10 @@ vfsa datas <arquivo>...
 - O formato DAV é proprietário, e a leitura segue a interpretação obtida por engenharia reversa. Outros modelos de gravador podem diferir.
 - O leitor de gravações Hikvision não foi conferido com gravações reais desse fabricante.
 - Em MP4/MOV, só as primeiras 300.000 amostras de um arquivo são detalhadas.
-- Em H.265, o tipo de fatia (I, P ou B) é identificado só na primeira fatia de cada quadro, e depende de o PPS correspondente ter sido visto no fluxo ou na configuração do arquivo. Sem o PPS, o tipo não é informado.
-- Em MPEG-TS e MPEG-PS não são lidas datas internas, e a aba Linha do tempo não as mostra.
-- O VFSA mostra credenciais C2PA, mas não valida assinaturas.
+- Em H.265, o tipo de fatia (I, P ou B) depende de o SPS e o PPS correspondentes terem sido vistos no fluxo ou na configuração do arquivo. Sem eles, o tipo não é informado.
+- Quadro com fatias de tipos diferentes: um quadro com fatia IDR conta como I; nos demais, vale o tipo da primeira fatia identificada.
+- Em MPEG-PS não são lidas datas internas (salvo o bloco MDPM do vídeo H.264).
+- A validação C2PA não usa lista de confiança e cobre só o manifesto ativo.
 
 ## Boas práticas
 

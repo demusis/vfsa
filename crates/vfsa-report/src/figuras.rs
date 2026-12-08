@@ -146,6 +146,48 @@ pub fn svg(f: &Figura) -> String {
     s
 }
 
+/// Figura rasterizada para o DOCX.
+pub(crate) struct Raster {
+    pub png: Vec<u8>,
+    pub largura: u32,
+    pub altura: u32,
+    /// Nenhuma fonte do sistema foi encontrada: o PNG sai sem textos.
+    pub sem_fontes: bool,
+}
+
+/// Largura em pixels do PNG (imprime nítido em ~16 cm).
+const LARGURA_PNG: f32 = 1600.0;
+
+/// Rasteriza o SVG de `svg()` para PNG (fundo branco, ~1600 px de largura).
+/// Fontes: as do sistema, com Arial (ou Segoe UI) como sans-serif padrão.
+pub(crate) fn rasterizar(svg: &str) -> Result<Raster, String> {
+    use resvg::{tiny_skia, usvg};
+    let mut db = usvg::fontdb::Database::new();
+    db.load_system_fonts();
+    let sem_fontes = db.is_empty();
+    for f in ["Arial", "Segoe UI"] {
+        if db.faces().any(|x| x.families.iter().any(|(n, _)| n == f)) {
+            db.set_sans_serif_family(f);
+            break;
+        }
+    }
+    let resolvedor = usvg::FontdbResolver::new(move || db);
+    let opcoes = usvg::Options { font_family: "Arial".into(), ..Default::default() };
+    let resolvers = usvg::Resolvers { font: &resolvedor, ..Default::default() };
+    let arvore = usvg::Tree::from_str(svg, &opcoes, &resolvers).map_err(|e| format!("SVG inválido: {e}"))?;
+    let tam = arvore.size();
+    if !(tam.width() > 0.0 && tam.height() > 0.0) {
+        return Err("SVG sem dimensões".into());
+    }
+    let escala = LARGURA_PNG / tam.width();
+    let (largura, altura) = (LARGURA_PNG as u32, ((tam.height() * escala).ceil() as u32).clamp(1, 8000));
+    let mut pixmap = tiny_skia::Pixmap::new(largura, altura).ok_or("não foi possível alocar a imagem")?;
+    pixmap.fill(tiny_skia::Color::WHITE);
+    resvg::render(&arvore, tiny_skia::Transform::from_scale(escala, escala), &mut pixmap.as_mut());
+    let png = pixmap.encode_png().map_err(|e| format!("codificação PNG: {e}"))?;
+    Ok(Raster { png, largura, altura, sem_fontes })
+}
+
 /// Resumo textual da figura (para a versão em DOCX): pares rótulo/valor.
 pub(crate) fn resumo(f: &Figura) -> Vec<(String, String)> {
     let validos: Vec<&(f64, f64)> = f.pontos.iter().filter(|p| p.0.is_finite() && p.1.is_finite()).collect();

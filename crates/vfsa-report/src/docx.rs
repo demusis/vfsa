@@ -1,7 +1,8 @@
 //! Saída em DOCX (OOXML mínimo escrito à mão; zip sem compressão, sem
-//! dependências). Mesmo conteúdo do HTML; figuras entram como tabela-resumo.
+//! dependências de zip). Mesmo conteúdo do HTML; figuras entram como imagem
+//! PNG (SVG rasterizado) seguida da tabela-resumo.
 
-use crate::figuras::esc;
+use crate::figuras::{esc, rasterizar, Raster};
 use crate::{Arquivo, Vm};
 
 // ---------- zip (método "armazenado") ----------
@@ -78,7 +79,14 @@ fn zip(partes: &[(&str, Vec<u8>)]) -> Vec<u8> {
 #[derive(Default)]
 struct Doc {
     corpo: String,
+    /// PNGs das figuras, em `word/media/figuraN.png` (N = posição + 1).
+    imagens: Vec<Vec<u8>>,
 }
+
+const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+const PIC: &str = "http://schemas.openxmlformats.org/drawingml/2006/picture";
+/// As relações das imagens são `rId{ID_IMAGEM + N}` (rId1 é o styles.xml).
+const ID_IMAGEM: usize = 10;
 
 const LARGURA: u32 = 9638; // A4 (11906) menos margens de 1134 twips
 
@@ -111,6 +119,18 @@ impl Doc {
     }
     fn texto(&mut self, texto: &str) {
         self.estilo("", texto);
+    }
+    /// Parágrafo com a imagem em linha, na largura útil da página; `descr` é o texto alternativo.
+    fn imagem(&mut self, r: &Raster, descr: &str) {
+        self.imagens.push(r.png.clone());
+        let n = self.imagens.len();
+        let cx = LARGURA as u64 * 635; // twips -> EMU
+        let cy = cx * r.altura as u64 / r.largura.max(1) as u64;
+        let descr = limpo(descr);
+        self.corpo.push_str(&format!(
+            "<w:p><w:pPr><w:keepNext/><w:jc w:val=\"center\"/></w:pPr><w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:docPr id=\"{n}\" name=\"Figura {n}\" descr=\"{descr}\"/><wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a=\"{A}\" noChangeAspect=\"1\"/></wp:cNvGraphicFramePr><a:graphic xmlns:a=\"{A}\"><a:graphicData uri=\"{PIC}\"><pic:pic xmlns:pic=\"{PIC}\"><pic:nvPicPr><pic:cNvPr id=\"{n}\" name=\"figura{n}.png\" descr=\"{descr}\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"rId{}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>",
+            ID_IMAGEM + n
+        ));
     }
     /// Bloco monoespaçado: um parágrafo por linha, mantidos juntos na página.
     fn codigo(&mut self, bloco: &str) {
@@ -212,12 +232,24 @@ fn arquivo(d: &mut Doc, a: &Arquivo) {
         d.estilo("Heading3", "Figuras");
         for f in &a.figuras {
             d.estilo("Legenda", &format!("Figura {} — {}", f.n, f.titulo));
+            let mut l: Vec<(&str, String)> = f.resumo.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+            let falha = match rasterizar(&f.svg) {
+                Ok(r) => {
+                    d.imagem(&r, &f.titulo);
+                    if r.sem_fontes {
+                        l.push(("Observação", "Nenhuma fonte do sistema foi encontrada; os textos do gráfico não aparecem na imagem.".into()));
+                    }
+                    None
+                }
+                Err(e) => Some(e),
+            };
             if !f.nota.is_empty() {
                 d.texto(&f.nota);
             }
-            let l: Vec<(&str, String)> = f.resumo.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
             d.rotulos(&l);
-            d.texto("Gráfico disponível na versão HTML/PDF do relatório.");
+            if let Some(e) = falha {
+                d.texto(&format!("Figura não pôde ser gerada: {e}. O gráfico está disponível na versão HTML/PDF do relatório."));
+            }
         }
     }
     if !a.anotacoes.is_empty() {
@@ -331,22 +363,34 @@ pub(crate) fn gerar(vm: &Vm) -> Vec<u8> {
     d.tabela(&[3, 3, 7], true, &l);
 
     let documento = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:document xmlns:w=\"{W}\"><w:body>{}<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1134\" w:right=\"1134\" w:bottom=\"1134\" w:left=\"1134\" w:header=\"567\" w:footer=\"567\" w:gutter=\"0\"/></w:sectPr></w:body></w:document>",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<w:document xmlns:w=\"{W}\" xmlns:r=\"{R}\" xmlns:wp=\"{WP}\"><w:body>{}<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1134\" w:right=\"1134\" w:bottom=\"1134\" w:left=\"1134\" w:header=\"567\" w:footer=\"567\" w:gutter=\"0\"/></w:sectPr></w:body></w:document>",
         d.corpo
     );
-    zip(&[
+    let mut rels = DOC_RELS.trim_end_matches("</Relationships>").to_string();
+    for n in 1..=d.imagens.len() {
+        rels.push_str(&format!("<Relationship Id=\"rId{}\" Type=\"{R}/image\" Target=\"media/figura{n}.png\"/>", ID_IMAGEM + n));
+    }
+    rels.push_str("</Relationships>");
+    let nomes: Vec<String> = (1..=d.imagens.len()).map(|n| format!("word/media/figura{n}.png")).collect();
+    let mut partes: Vec<(&str, Vec<u8>)> = vec![
         ("[Content_Types].xml", CONTENT_TYPES.as_bytes().to_vec()),
         ("_rels/.rels", RELS.as_bytes().to_vec()),
         ("word/document.xml", documento.into_bytes()),
         ("word/styles.xml", estilos().into_bytes()),
-        ("word/_rels/document.xml.rels", DOC_RELS.as_bytes().to_vec()),
+        ("word/_rels/document.xml.rels", rels.into_bytes()),
         ("docProps/core.xml", core(vm).into_bytes()),
-    ])
+    ];
+    for (nome, png) in nomes.iter().zip(d.imagens) {
+        partes.push((nome, png));
+    }
+    zip(&partes)
 }
 
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const WP: &str = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
 
-const CONTENT_TYPES: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/><Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/><Override PartName=\"/docProps/core.xml\" ContentType=\"application/vnd.openxmlformats-package.core-properties+xml\"/></Types>";
+const CONTENT_TYPES: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Default Extension=\"png\" ContentType=\"image/png\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/><Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/><Override PartName=\"/docProps/core.xml\" ContentType=\"application/vnd.openxmlformats-package.core-properties+xml\"/></Types>";
 
 const RELS: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties\" Target=\"docProps/core.xml\"/></Relationships>";
 

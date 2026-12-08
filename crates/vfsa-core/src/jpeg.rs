@@ -675,7 +675,8 @@ mod tests {
         let s2 = seg(0xEB, &[cab(2), a[..8].to_vec(), a[corte..].to_vec()].concat());
         let data = [vec![0xFF, 0xD8], s1, s2, vec![0xFF, 0xD9]].concat();
         let f = crate::parse(&data);
-        assert_eq!(f.diagnostics, vec![]);
+        // O armazém de teste não é assinado: só a validação C2PA reclama.
+        assert!(f.diagnostics.iter().all(|d| d.code.starts_with("C2PA-")), "{:?}", f.diagnostics);
         assert_eq!(txt(&f, "APP11[2]", "sequence"), "2");
         assert_eq!(txt(&f, "APP11[1]", "TBox"), "jumb");
         let c = f.find("APP11[1]/C2PA").expect("C2PA");

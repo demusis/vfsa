@@ -1,7 +1,7 @@
 //! Credenciais de conteúdo C2PA, guardadas em caixas JUMBF (ISO/IEC 19566-5).
 //!
 //! O leitor só descreve a estrutura: não decodifica CBOR nem valida
-//! assinaturas. Os rótulos legíveis (manifestos, gerador declarado, asserções,
+//! assinaturas (isso fica com `c2pa_validacao`). Os rótulos legíveis (manifestos, gerador declarado, asserções,
 //! ações) vêm dos rótulos das caixas `jumd` e de busca de texto dentro das
 //! caixas `cbor` e `json`.
 //!
@@ -313,7 +313,8 @@ pub fn ler(dados: &[u8], partes: &[(u64, u64)], diags: &mut Vec<Diagnostic>) -> 
         if !l.acoes.is_empty() {
             resumo.push_str(&format!("; ações: {}", l.acoes.join(", ")));
         }
-        node.fields.push(field("credenciais", Value::Text(resumo), offset, size, Some("assinaturas não validadas".into())));
+        let nota = if cfg!(feature = "c2pa-validacao") { "assinatura avaliada no nó Validação C2PA" } else { "assinaturas não validadas" };
+        node.fields.push(field("credenciais", Value::Text(resumo), offset, size, Some(nota.into())));
         for (m, o, n) in &l.manifestos {
             node.fields.push(field("manifesto", Value::Text(m.clone()), *o, *n, None));
         }

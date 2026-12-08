@@ -10,6 +10,8 @@ vfsa-rules = { path = "../vfsa-rules" }
 serde.workspace = true
 serde_json.workspace = true
 minijinja = "2"
+# Rasteriza o SVG das figuras para PNG no DOCX; só texto e fontes do sistema.
+resvg = { version = "0.51", default-features = false, features = ["text", "system-fonts"] }
 
 [dev-dependencies]
 quick-xml = "0.41"

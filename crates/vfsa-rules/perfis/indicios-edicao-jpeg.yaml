@@ -2,7 +2,7 @@
 # Regra não satisfeita é um INDÍCIO a ser examinado, não uma conclusão.
 
 nome: Indícios de edição ou reprocessamento (JPEG)
-versao: "1.1"
+versao: "1.2"
 descricao: >
   Traços que costumam aparecer quando uma fotografia foi aberta e regravada
   por um programa, ou enviada por aplicativo que a recomprime.
@@ -84,15 +84,70 @@ regras:
     descricao: >
       Manifestos C2PA (credenciais de conteúdo), guardados em segmentos APP11,
       registram o histórico que o próprio arquivo declara: o programa ou aparelho
-      que gerou o manifesto e as ações informadas (criação, edição etc.). O VFSA
-      mostra o que está declarado, mas NÃO valida as assinaturas digitais; o
-      conteúdo pode ter sido alterado ou copiado de outro arquivo.
+      que gerou o manifesto e as ações informadas (criação, edição etc.). A
+      assinatura e o vínculo com o conteúdo são avaliados nas regras seguintes.
     nivel: info
     se_passa: A imagem não traz manifesto C2PA.
-    se_falha: A imagem traz um manifesto C2PA; o gerador e as ações declarados estão abaixo (assinaturas não validadas).
+    se_falha: A imagem traz um manifesto C2PA; o gerador e as ações declarados estão abaixo.
     criterio: Campo informativo; é sempre mostrado quando existe.
     campo: "**/C2PA@credenciais"
     operador: nao_existe
+
+  - nome: Estado da validação da credencial C2PA
+    descricao: >
+      O VFSA valida a credencial C2PA com o SDK c2pa (c2pa-rs), sem acesso à
+      rede: confere a assinatura da declaração, a cadeia do certificado e o
+      hash que vincula a credencial ao conteúdo. Credencial válida mostra que
+      os bytes cobertos não mudaram desde a assinatura; não atesta a
+      veracidade do que foi registrado.
+    nivel: aviso
+    se_passa: A credencial C2PA foi considerada válida (assinatura e vínculo com o conteúdo conferem).
+    se_falha: A credencial C2PA não foi considerada válida; veja os códigos de validação no nó Validação C2PA.
+    criterio: O estado da validação deve começar por "válida". Sem credencial C2PA, a regra não se aplica.
+    campo: "**/Validação C2PA@estado"
+    operador: comeca_com
+    valor: válida
+
+  - nome: Vínculo da credencial C2PA com o conteúdo
+    descricao: >
+      A credencial guarda um hash do conteúdo (c2pa.hash.data) calculado na
+      assinatura. Se o hash recalculado não confere, os bytes cobertos mudaram
+      depois da assinatura (edição, recompressão, regravação de metadados ou
+      corrupção).
+    nivel: aviso
+    se_passa: O hash registrado na credencial confere com o conteúdo atual.
+    se_falha: O hash registrado na credencial não confere com o conteúdo atual (ou não pôde ser verificado); a imagem pode ter mudado depois da assinatura.
+    criterio: O vínculo com o conteúdo deve ser "confere".
+    campo: "**/Validação C2PA@vinculo_conteudo"
+    operador: igual
+    valor: confere
+
+  - nome: Assinatura da credencial C2PA
+    descricao: >
+      A assinatura digital cobre a declaração (claim) do manifesto, que lista
+      as asserções e seus hashes. Assinatura que não confere indica que o
+      manifesto foi modificado depois de assinado.
+    nivel: aviso
+    se_passa: A assinatura da declaração confere.
+    se_falha: A assinatura da declaração não confere (ou não pôde ser verificada).
+    criterio: A assinatura deve ser "confere".
+    campo: "**/Validação C2PA@assinatura"
+    operador: igual
+    valor: confere
+
+  - nome: Assinante da credencial C2PA em lista de confiança
+    descricao: >
+      O VFSA não usa lista de confiança de certificados C2PA. A identidade do
+      assinante (nome comum e emissor do certificado, no nó Validação C2PA) é
+      a declarada no próprio certificado e não foi confirmada; qualquer pessoa
+      pode gerar um certificado com qualquer nome.
+    nivel: info
+    se_passa: A raiz da cadeia do certificado está em lista de confiança.
+    se_falha: Assinante não verificado contra lista de confiança.
+    criterio: A cadeia deve indicar "raiz em lista de confiança".
+    campo: "**/Validação C2PA@cadeia"
+    operador: contem
+    valor: raiz em lista de confiança
 
   - nome: Qualidade estimada das tabelas de quantização
     descricao: >

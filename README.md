@@ -22,7 +22,8 @@ A ideia de verificar arquivos por políticas vem do [MediaConch](https://github.
 - **Gráficos:** evolução de uma grandeza (tempo, número do quadro, tamanho) ao longo do arquivo, para evidenciar saltos e regressões.
 - **Quadros e GOP:** tipos de quadro I/P/B de H.264/H.265, padrão de GOP predominante e GOPs fora do padrão, com exportação em CSV.
 - **Linha do tempo:** datas declaradas no arquivo e do sistema de arquivos, com a referência de fuso e as incoerências entre elas, apontadas com cautela.
-- **Credenciais de conteúdo (C2PA):** mostra a presença do manifesto e o gerador declarado em JPEG e MP4/MOV, sem validar as assinaturas.
+- **Credenciais de conteúdo (C2PA):** em JPEG e MP4/MOV, mostra o manifesto e valida, sem acesso à rede, a assinatura e o vínculo com o conteúdo (SDK c2pa-rs); não usa lista de confiança.
+- **Datas de gravação AVCHD e TDT/TOT** em MPEG-TS, na linha do tempo.
 - **Extração:** grava os bytes de um nó ou intervalo, recupera quadros H.264/H.265 que o índice do MP4/MOV não referencia e exporta a trilha de vídeo, sempre fora da pasta do arquivo analisado.
 - **Anotações:** marcação de trechos com observação do perito, gravadas no caso ou em arquivo.
 - **Laudo:** relatório em HTML pronto para A4, com PDF e DOCX opcionais; escolha de itens (com aviso de relatório parcial), trecho hexadecimal das anotações e figuras da aba Gráficos.
@@ -169,9 +170,9 @@ O script compila, confere o SHA-256 da DLL do MediaInfo e grava o instalador em 
 - As listas de nomes de editores e conversores dos perfis são um ponto de partida e nunca serão completas; por isso cada perfil também mostra, como observação, o programa que o arquivo declara.
 - Os pesos da similaridade estrutural (60% estrutura, 40% campos) não foram validados com acervo real.
 - Em MP4/MOV, só as primeiras 300.000 amostras de um arquivo são detalhadas.
-- Em H.265, o tipo de fatia (I/P/B) é identificado só na primeira fatia de cada quadro e depende de o PPS ter sido visto no fluxo.
-- As credenciais C2PA são mostradas, mas as assinaturas não são validadas.
-- Em MPEG-TS e MPEG-PS não são lidas datas internas.
+- Em H.265, o tipo de fatia (I/P/B) depende de o SPS e o PPS terem sido vistos no fluxo.
+- A validação C2PA não usa lista de confiança e cobre só o manifesto ativo.
+- Em MPEG-PS não são lidas datas internas (salvo o bloco MDPM do vídeo H.264).
 - O esquema Matroska usado é anterior a alguns elementos recentes, que aparecem como desconhecidos.
 
 ## Licença e créditos

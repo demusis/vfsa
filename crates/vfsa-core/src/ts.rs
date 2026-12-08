@@ -27,8 +27,11 @@ const PACOTES_POR_BLOCO: u64 = 5000;
 const MAX_POR_TIPO: usize = 50;
 /// Limite de unidades NAL detalhadas no arquivo (memória).
 const MAX_NAL: usize = 600_000;
-/// Bytes do início de cada unidade NAL guardados para ler o cabeçalho.
+/// Bytes do início de cada unidade NAL guardados para ler o cabeçalho; dos
+/// conjuntos de parâmetros e dos SEI (texto do codificador, data AVCHD), mais.
 const CABECA_NAL: usize = 48;
+const CABECA_PARAMETROS: usize = 160;
+const CABECA_SEI: usize = 1024;
 /// 1 segundo em unidades de PCR (27 MHz) e 10 segundos em unidades de PTS (90 kHz).
 const PCR_1S: u64 = 27_000_000;
 const PTS_10S: u64 = 900_000;
@@ -131,6 +134,8 @@ struct Unidade {
     /// Fim da carga do pacote onde a unidade começa.
     fim_pacote: u64,
     cabeca: Vec<u8>,
+    /// Onde estão no arquivo os bytes de `cabeca`: (offset, bytes).
+    trechos: Vec<(u64, usize)>,
     /// Bytes do corpo vistos até aqui (todos os pacotes).
     n_corpo: u64,
 }
@@ -152,13 +157,13 @@ struct Varredura {
 impl Varredura {
     /// Encerra a unidade em curso, que termina em `ate` (se no mesmo pacote) e
     /// cujos últimos `sobra` bytes contados eram o código de início seguinte.
-    fn fechar(&mut self, data: &[u8], ate: u64, sobra: u64, codec: Codec, blocos: &mut [Node], total: &mut usize) {
+    fn fechar(&mut self, ate: u64, sobra: u64, codec: Codec, blocos: &mut [Node], total: &mut usize) {
         let Some(u) = self.atual.take() else { return };
         let n = u.n_corpo.saturating_sub(sobra);
         let Some((bi, ci)) = self.pes.filter(|_| n > 0 && self.no_pes < nal::MAX_POR_AMOSTRA && *total < MAX_NAL) else { return };
         let fim = u.fim_pacote.min(ate).max(u.corpo_ini);
         let cabeca = &u.cabeca[..u.cabeca.len().min(n as usize)];
-        let no = nal::no_de(cabeca, &data[u.corpo_ini as usize..fim as usize], u.inicio, u.corpo_ini, fim, codec, &mut self.ctx);
+        let no = nal::no_de(cabeca, &u.trechos, u.inicio, u.corpo_ini, fim, codec, &mut self.ctx);
         if let Some(b) = blocos.get_mut(bi) {
             b.size = b.size.max(fim - b.offset);
             if let Some(pes) = b.children.get_mut(ci) {
@@ -170,11 +175,25 @@ impl Varredura {
         }
     }
 
-    fn acumular(&mut self, b: &[u8]) {
+    /// Acrescenta à unidade em curso os bytes `b`, que estão no offset `off`.
+    fn acumular(&mut self, b: &[u8], off: u64, codec: Codec) {
         if let Some(u) = &mut self.atual {
             u.n_corpo += b.len() as u64;
-            let falta = CABECA_NAL.saturating_sub(u.cabeca.len());
-            u.cabeca.extend_from_slice(&b[..b.len().min(falta)]);
+            let limite = match (codec, u.cabeca.first().or(b.first()).copied().unwrap_or(0)) {
+                (Codec::H264, x) if x & 0x1F == 6 => CABECA_SEI,
+                (Codec::H264, x) if matches!(x & 0x1F, 7 | 8) => CABECA_PARAMETROS,
+                (Codec::H265, x) if matches!((x >> 1) & 0x3F, 39 | 40) => CABECA_SEI,
+                (Codec::H265, x) if matches!((x >> 1) & 0x3F, 32..=34) => CABECA_PARAMETROS,
+                _ => CABECA_NAL,
+            };
+            let n = b.len().min(limite.saturating_sub(u.cabeca.len()));
+            if n > 0 {
+                u.cabeca.extend_from_slice(&b[..n]);
+                match u.trechos.last_mut() {
+                    Some((o, k)) if *o + *k as u64 == off => *k += n,
+                    _ => u.trechos.push((off, n)),
+                }
+            }
         }
     }
 
@@ -184,7 +203,7 @@ impl Varredura {
         let mut i = 0;
         while i < c.len() {
             let j = c[i..].iter().position(|b| *b == 1).map_or(c.len(), |k| i + k);
-            self.acumular(&c[i..j]);
+            self.acumular(&c[i..j], (ini + i) as u64, codec);
             if j == c.len() {
                 break;
             }
@@ -196,10 +215,10 @@ impl Varredura {
             let z = (run + antes).min(3);
             if z >= 2 {
                 let codigo = if z <= run { (ini + j - z) as u64 } else { self.zeros[self.zeros.len() - (z - run)] };
-                self.fechar(data, codigo, z as u64, codec, blocos, total);
-                self.atual = Some(Unidade { inicio: codigo, corpo_ini: (ini + j + 1) as u64, fim_pacote: fim as u64, cabeca: Vec::with_capacity(CABECA_NAL), n_corpo: 0 });
+                self.fechar(codigo, z as u64, codec, blocos, total);
+                self.atual = Some(Unidade { inicio: codigo, corpo_ini: (ini + j + 1) as u64, fim_pacote: fim as u64, cabeca: Vec::with_capacity(CABECA_NAL), trechos: Vec::new(), n_corpo: 0 });
             } else {
-                self.acumular(&c[j..j + 1]);
+                self.acumular(&c[j..j + 1], (ini + j) as u64, codec);
             }
             i = j + 1;
         }
@@ -218,6 +237,8 @@ enum Papel {
     Pat,
     Pmt,
     Sdt,
+    /// TDT/TOT (PID 0x14): só a primeira e a última de cada tabela viram nó.
+    Tempo,
 }
 
 pub fn parse(data: &[u8]) -> ParsedFile {
@@ -231,6 +252,9 @@ pub fn parse(data: &[u8]) -> ParsedFile {
     let mut blocos: Vec<Node> = Vec::new();
     let mut n_pacotes = 0u64;
     let mut total_nal = 0usize;
+    // TDT e TOT: ocorrências e a última vista (bloco, nó), por tabela.
+    let mut n_tempo = [0u64; 2];
+    let mut ultimo_tempo: [Option<(usize, Node)>; 2] = [None, None];
     let mut pos = 0usize;
 
     while pos + tam <= data.len() {
@@ -303,6 +327,7 @@ pub fn parse(data: &[u8]) -> ParsedFile {
         let papel = match pid {
             0 => Some(Papel::Pat),
             0x11 => Some(Papel::Sdt),
+            0x14 => Some(Papel::Tempo),
             _ if pmts.contains(&pid) => Some(Papel::Pmt),
             _ => None,
         };
@@ -318,13 +343,32 @@ pub fn parse(data: &[u8]) -> ParsedFile {
                     let completa = total <= s.len();
                     let secao = &s[..total.min(s.len())];
                     let fl = fluxos.get_mut(&pid).unwrap();
-                    if fl.secao != secao {
+                    if let Papel::Tempo = papel {
+                        if let Some((nome, mut campos)) = tempo(secao, c_off + ini as u64) {
+                            // A TDT não tem CRC.
+                            if !completa {
+                                campos.push(field("note", Value::Text("seção continua em outros pacotes; não decodificada por inteiro".into()), c_off, 0, None));
+                            } else if nome == "TOT" && crc_mpeg(secao) != 0 {
+                                crcs.add(off, || "CRC da tabela TOT inválido: tabela alterada ou corrompida.".to_string());
+                            }
+                            campos.insert(0, field("pid", Value::UInt(pid as u64), off + prefixo as u64 + 1, 2, Some(format!("0x{pid:04X}"))));
+                            let no = Node { id: 0, name: nome.into(), path: String::new(), offset: off, size: tam as u64, header_size: (prefixo + carga) as u64, fields: campos, children: Vec::new() };
+                            let k = (nome == "TOT") as usize;
+                            n_tempo[k] += 1;
+                            if n_tempo[k] == 1 {
+                                novo = Some(no);
+                            } else {
+                                ultimo_tempo[k] = Some(((n_pacotes / PACOTES_POR_BLOCO) as usize, no));
+                            }
+                        }
+                    } else if fl.secao != secao {
                         let mudou = !fl.secao.is_empty();
                         fl.secao = secao.to_vec();
                         let (nome, campos) = match papel {
                             Papel::Pat => ("PAT", pat(secao, c_off + ini as u64, &mut pmts)),
                             Papel::Pmt => ("PMT", pmt(secao, c_off + ini as u64, &mut fluxos)),
                             Papel::Sdt => ("SDT", sdt(secao, c_off + ini as u64)),
+                            Papel::Tempo => ("TDT", Vec::new()), // tratada acima
                         };
                         let mut campos = campos;
                         if !completa {
@@ -423,7 +467,7 @@ pub fn parse(data: &[u8]) -> ParsedFile {
                 let v = &mut fl.varredura;
                 let fim_carga = pos + prefixo + 188;
                 if pusi {
-                    v.fechar(data, u64::MAX, 0, k, &mut blocos, &mut total_nal);
+                    v.fechar(u64::MAX, 0, k, &mut blocos, &mut total_nal);
                     v.zeros.clear();
                     v.no_pes = 0;
                     v.pes = None;
@@ -441,7 +485,7 @@ pub fn parse(data: &[u8]) -> ParsedFile {
     }
     for fl in fluxos.values_mut() {
         let codec = if fl.tipo == Some(0x24) { Codec::H265 } else { Codec::H264 };
-        fl.varredura.fechar(data, u64::MAX, 0, codec, &mut blocos, &mut total_nal);
+        fl.varredura.fechar(u64::MAX, 0, codec, &mut blocos, &mut total_nal);
     }
     if total_nal >= MAX_NAL {
         diags.push(Diagnostic { severity: Severity::Info, code: "NAL-ANALISE-LIMITADA".into(), message: format!("Só as primeiras {MAX_NAL} unidades NAL do vídeo foram detalhadas."), offset: 0 });
@@ -471,12 +515,23 @@ pub fn parse(data: &[u8]) -> ParsedFile {
         let oque = match (*pid, fl.tipo) {
             (0, _) => "PAT".to_string(),
             (0x11, _) => "SDT".to_string(),
+            (0x14, _) => "TDT/TOT (data e hora)".to_string(),
             (PID_NULO, _) => "pacotes nulos (preenchimento)".to_string(),
             (p, _) if pmts.contains(&p) => "PMT".to_string(),
             (_, Some(t)) => tipo_de_fluxo(t).to_string(),
             _ => "não descrito nas tabelas".to_string(),
         };
         resumo.push(field(format!("pid[0x{pid:04X}]"), Value::Text(format!("{oque}; {} pacotes; {} unidades PES", fl.pacotes, fl.unidades)), 0, 0, None));
+    }
+    if n_tempo.iter().any(|n| *n > 0) {
+        resumo.push(field("time_tables", Value::Text(format!("TDT: {}; TOT: {} (detalhadas a primeira e a última de cada)", n_tempo[0], n_tempo[1])), 0, 0, None));
+    }
+    // Última TDT/TOT no seu bloco, na ordem de offset.
+    for (bi, no) in ultimo_tempo.into_iter().flatten() {
+        if let Some(b) = blocos.get_mut(bi) {
+            let i = b.children.iter().position(|c| c.offset > no.offset).unwrap_or(b.children.len());
+            b.children.insert(i, no);
+        }
     }
     let mut root = vec![Node { id: 0, name: "resumo".into(), path: String::new(), offset: 0, size: 0, header_size: 0, fields: resumo, children: Vec::new() }];
     root.extend(blocos);
@@ -493,6 +548,68 @@ fn cabecalho_secao(s: &[u8], off: u64) -> Vec<Field> {
         f.push(field("version", Value::UInt(((s[5] >> 1) & 0x1F) as u64), off + 5, 1, None));
     }
     f
+}
+
+/// Data civil (ano, mês, dia) de um dia contado desde 1970-01-01 (Howard Hinnant).
+fn data_civil(dias: i64) -> (i64, i64, i64) {
+    let z = dias + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    (yoe + era * 400 + (m <= 2) as i64, m, d)
+}
+
+fn bcd(b: u8) -> Option<i64> {
+    (b >> 4 < 10 && b & 0x0F < 10).then(|| (b >> 4) as i64 * 10 + (b & 0x0F) as i64)
+}
+
+/// `UTC_time` da DVB (EN 300 468): 16 bits de data MJD e hora, minuto e segundo em BCD.
+fn hora_mjd(t: &[u8]) -> String {
+    let mjd = be(&t[..2]) as i64;
+    match (bcd(t[2]), bcd(t[3]), bcd(t[4])) {
+        (Some(h), Some(mi), Some(s)) if mjd != 0xFFFF && h < 24 && mi < 60 && s < 61 => {
+            let (a, m, d) = data_civil(mjd - 40_587);
+            format!("{a:04}-{m:02}-{d:02} {h:02}:{mi:02}:{s:02}")
+        }
+        _ => format!("inválida: MJD {mjd}, hora {:02x}:{:02x}:{:02x}", t[2], t[3], t[4]),
+    }
+}
+
+/// TDT (0x70) e TOT (0x73): data e hora UTC; a TOT traz também o
+/// deslocamento local de cada país ou região (descritor 0x58).
+fn tempo(s: &[u8], off: u64) -> Option<(&'static str, Vec<Field>)> {
+    let nome = match s.first()? {
+        0x70 => "TDT",
+        0x73 => "TOT",
+        _ => return None,
+    };
+    let t = s.get(3..8)?;
+    let mut f = vec![field("table_id", Value::UInt(s[0] as u64), off, 1, None), field("utc_time", Value::Text(hora_mjd(t)), off + 3, 5, Some("data MJD e hora BCD; UTC na DVB, hora local no ISDB (Japão: JST; Brasil, SBTVD: horário local)".into()))];
+    if nome == "TOT" && s.len() >= 10 {
+        let fim = (10 + (be(&s[8..10]) & 0x0FFF) as usize).min(s.len().saturating_sub(4));
+        let (mut d, mut k) = (10, 0);
+        while d + 2 <= fim {
+            let (tag, n) = (s[d], s[d + 1] as usize);
+            let corpo = s.get(d + 2..(d + 2 + n).min(fim)).unwrap_or(&[]);
+            if tag == 0x58 {
+                for (j, e) in corpo.chunks_exact(13).enumerate() {
+                    let pais = String::from_utf8_lossy(&e[..3]).trim_matches(|c: char| c.is_control()).to_string();
+                    let desl = match (bcd(e[4]), bcd(e[5])) {
+                        (Some(h), Some(m)) => format!("UTC{}{h:02}:{m:02}", if e[3] & 1 != 0 { '-' } else { '+' }),
+                        _ => format!("ilegível ({:02x}{:02x})", e[4], e[5]),
+                    };
+                    let mudanca = format!("muda para {}{:02x}:{:02x} em {}", if e[3] & 1 != 0 { '-' } else { '+' }, e[11], e[12], hora_mjd(&e[6..11]));
+                    f.push(field(format!("local_time_offset[{k}]"), Value::Text(format!("{pais}, região {}: {desl}", e[3] >> 2)), off + (d + 2 + 13 * j) as u64, 13, Some(mudanca)));
+                    k += 1;
+                }
+            }
+            d += 2 + n;
+        }
+    }
+    Some((nome, f))
 }
 
 /// PAT: programas e os PIDs das suas PMTs.
@@ -718,6 +835,79 @@ mod tests {
         let pes = crate::parse(&data).find("bloco/PES").unwrap().clone();
         assert_eq!(pes.children[2].offset, base as u64 + 185);
         assert_eq!(pes.children[1].size, 161);
+    }
+
+    /// TDT ou TOT (seção curta, sem os campos de id/versão) com a hora dada.
+    fn tabela_de_tempo(table_id: u8, utc: [u8; 5], descritores: &[u8]) -> Vec<u8> {
+        let mut s = vec![table_id, 0x70, 0];
+        s.extend(utc);
+        if table_id == 0x73 {
+            s.extend([0xF0 | (descritores.len() >> 8) as u8, descritores.len() as u8]);
+            s.extend(descritores);
+            s[2] = (s.len() + 4 - 3) as u8;
+            let crc = crc_mpeg(&s);
+            s.extend(crc.to_be_bytes());
+        } else {
+            s[2] = 5;
+        }
+        [vec![0], s].concat()
+    }
+
+    #[test]
+    fn tdt_e_tot() {
+        // MJD 61382 = 2026-12-08 (EN 300 468, anexo C: 1993-10-13 é 49273).
+        let (h1, h2) = ([0xEF, 0xC6, 0x14, 0x30, 0x00], [0xEF, 0xC6, 0x14, 0x30, 0x25]);
+        let desc = [&[0x58, 13][..], b"BRA", &[0x03, 0x03, 0x00], &[0xEF, 0xC6, 0, 0, 0], &[0x02, 0x00]].concat();
+        let data = [
+            pat_pmt(),
+            pacote(0x14, true, 0, None, &tabela_de_tempo(0x70, h1, &[])),
+            pacote(0x14, true, 1, None, &tabela_de_tempo(0x73, h1, &desc)),
+            video(0, 2, 0),
+            pacote(0x14, true, 2, None, &tabela_de_tempo(0x70, [0xEF, 0xC6, 0x14, 0x30, 0x12], &[])),
+            pacote(0x14, true, 3, None, &tabela_de_tempo(0x70, h2, &[])),
+        ]
+        .concat();
+        let f = crate::parse(&data);
+        assert_eq!(f.diagnostics, vec![]);
+        let b = f.find("bloco").unwrap();
+        let tdts: Vec<&Node> = b.children.iter().filter(|n| n.name == "TDT").collect();
+        assert_eq!(tdts.len(), 2);
+        assert_eq!(tdts[0].field("utc_time").unwrap().value, Value::Text("2026-12-08 14:30:00".into()));
+        assert_eq!(tdts[1].field("utc_time").unwrap().value, Value::Text("2026-12-08 14:30:25".into()));
+        assert_eq!((tdts[1].offset, tdts[1].field("utc_time").unwrap().offset), (188 * 10, 188 * 10 + 4 + 1 + 3));
+        // Ordem de offset preservada no bloco.
+        assert!(b.children.windows(2).all(|w| w[0].offset <= w[1].offset));
+        let tot = f.find("bloco/TOT").unwrap();
+        assert_eq!(tot.field("local_time_offset[0]").unwrap().value, Value::Text("BRA, região 0: UTC-03:00".into()));
+        assert_eq!(f.find("resumo").unwrap().field("time_tables").unwrap().value, Value::Text("TDT: 3; TOT: 1 (detalhadas a primeira e a última de cada)".into()));
+        // TOT alterada: CRC inválido; hora ilegível não derruba.
+        let mut alt = data.clone();
+        alt[188 * 4 + 5 + 4] ^= 0x01;
+        assert_eq!(codigos(&crate::parse(&alt)), ["TS-CRC-TABELA-INVALIDO"]);
+        let f = crate::parse(&[pat_pmt(), pacote(0x14, true, 0, None, &tabela_de_tempo(0x70, [0xFF; 5], &[]))].concat());
+        assert!(f.find("bloco/TDT").unwrap().field("utc_time").unwrap().value.to_string().starts_with("inválida"));
+    }
+
+    #[test]
+    fn data_avchd_em_sei_repartido_entre_pacotes() {
+        // SEI MDPM que começa no primeiro pacote e termina no seguinte (M2TS, 192 bytes).
+        let mut p = b"\x17\xee\x8c\x60\xf8\x4d\x11\xd9\x8c\xd6\x08\x00\x20\x0c\x9a\x66MDPM".to_vec();
+        p.extend([2, 0x18, 0x2A, 0x20, 0x16, 0x01, 0x19, 0x09, 0x07, 0x08, 0x32]);
+        let sei = [&[0, 0, 1, 0x06, 0x05, p.len() as u8][..], &p, &[0x80]].concat();
+        let cab = [&[0, 0, 1, 0xE0, 0, 0, 0x80, 0x80, 5, 0x21, 0, 1, 0, 1][..], &[0, 0, 0, 1, 0x09, 0xF0]].concat();
+        let mut c1 = cab.clone();
+        c1.resize(184 - 20, 0xAA);
+        c1.extend(&sei[..20]);
+        let c2 = [&sei[20..], &[0, 0, 1, 0x65, 0x88, 0x80][..]].concat();
+        let ts = [pat_pmt(), pacote(0x100, true, 0, None, &c1), pacote(0x100, false, 1, None, &c2)].concat();
+        let m2ts: Vec<u8> = ts.chunks(188).flat_map(|q| [&[0, 0, 0, 0][..], q].concat()).collect();
+        let f = crate::parse(&m2ts);
+        let s = f.find("bloco/PES/SEI").unwrap();
+        let d = s.field("mdpm_datetime").unwrap();
+        assert_eq!(d.value, Value::Text("2016-01-09 07:08:32-05:00".into()));
+        let pos = m2ts.windows(3).position(|w| w == [0x18, 0x2A, 0x20]).unwrap() as u64;
+        assert_eq!((d.offset, d.size), (pos, 10));
+        assert!(pos > 192 * 4, "a data está no segundo pacote");
     }
 
     #[test]

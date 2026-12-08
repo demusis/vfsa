@@ -674,7 +674,7 @@ mod tests {
         for n in ["[Content_Types].xml", "_rels/.rels", "word/document.xml", "word/styles.xml"] {
             assert!(nomes.contains(&n), "{n}");
         }
-        for (n, d) in &partes {
+        for (n, d) in partes.iter().filter(|p| !p.0.ends_with(".png")) {
             let t = std::str::from_utf8(d).unwrap();
             let mut r = quick_xml::Reader::from_str(t);
             loop {
@@ -687,9 +687,21 @@ mod tests {
         }
         let doc = String::from_utf8(partes.iter().find(|p| p.0 == "word/document.xml").unwrap().1.clone()).unwrap();
         docx::tests::conferir_ordem(&doc);
-        for t in ["resultado de regra aviso", "w:val=\"Heading1\"", "w:val=\"Heading2\"", "Figura 1 — Séries &lt;A&gt;", "Gráfico disponível na versão HTML/PDF", "11906", "Consolas", "&lt;script&gt;"] {
+        for t in ["resultado de regra aviso", "w:val=\"Heading1\"", "w:val=\"Heading2\"", "Figura 1 — Séries &lt;A&gt;", "11906", "Consolas", "&lt;script&gt;"] {
             assert!(doc.contains(t), "faltou {t}");
         }
         assert!(!doc.contains("<script>"));
+        // Figura como imagem PNG, com relação, tipo de conteúdo e desenho.
+        let png = &partes.iter().find(|p| p.0 == "word/media/figura1.png").expect("PNG da figura").1;
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        let texto = |n: &str| String::from_utf8(partes.iter().find(|p| p.0 == n).unwrap().1.clone()).unwrap();
+        assert!(texto("word/_rels/document.xml.rels").contains("Target=\"media/figura1.png\""));
+        assert!(texto("[Content_Types].xml").contains("Extension=\"png\""));
+        for t in ["<w:drawing>", "<wp:inline", "r:embed=\"rId11\"", "descr=\"Séries &lt;A&gt;\"", "<wp:docPr id=\"1\""] {
+            assert!(doc.contains(t), "faltou {t}");
+        }
+        assert!(!doc.contains("não pôde ser gerada"));
+        let largura = u32::from_be_bytes(png[16..20].try_into().unwrap());
+        assert_eq!(largura, 1600);
     }
 }
