@@ -3,6 +3,7 @@
 //! A evidência é aberta somente para leitura; o aplicativo nunca grava no
 //! arquivo analisado nem ao lado dele.
 
+mod ajuda;
 mod anotacoes_io;
 mod app;
 mod avaliacao;
@@ -25,6 +26,7 @@ fn main() -> eframe::Result {
             .with_inner_size([1500.0, 900.0])
             .with_min_inner_size([800.0, 500.0])
             .with_title("VFSA")
+            .with_icon(eframe::icon_data::from_png_bytes(ajuda::ICONE_PNG).unwrap_or_default())
             .with_drag_and_drop(true),
         ..Default::default()
     };

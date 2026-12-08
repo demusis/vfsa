@@ -1,5 +1,5 @@
 ; Instalador do VFSA (Inno Setup 6). Gerar com installer\build.ps1.
-#define AppVersion "0.1.2"
+#define AppVersion "0.1.3"
 #ifndef BinDir
   #define BinDir "..\target\release"
 #endif
@@ -29,6 +29,7 @@ OutputBaseFilename=vfsa-{#AppVersion}-setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=..\assets\vfsa.ico
 UninstallDisplayIcon={app}\vfsa-gui.exe
 
 [Languages]

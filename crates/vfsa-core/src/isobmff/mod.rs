@@ -44,6 +44,22 @@ struct St {
     version: u8,
 }
 
+fn be32(b: &[u8]) -> u32 {
+    u32::from_be_bytes(b.try_into().unwrap())
+}
+
+/// Nome de nó para o item da chave `i`. O nome entra nos caminhos, então os
+/// caracteres com significado neles (`/`, `[`, `]`, `@`) e os de controle são
+/// trocados; o texto original da chave fica na caixa `keys`.
+fn nome_de_chave(chave: &str, i: usize) -> String {
+    let nome: String = chave.trim().chars().take(128).map(|c| if c.is_control() || "/[]@*".contains(c) { '_' } else { c }).collect();
+    if nome.is_empty() {
+        format!("item_{i}")
+    } else {
+        nome
+    }
+}
+
 struct Parser<'a> {
     data: &'a [u8],
     diags: Vec<Diagnostic>,
@@ -71,7 +87,12 @@ impl<'a> Parser<'a> {
             let left = end - pos;
             let slice = &self.data[pos as usize..end as usize];
             // No ilst de metadados QuickTime o "tipo" do item é o índice da chave.
-            let item_por_indice = parent == "ilst" && !self.keys.is_empty() && !is_type(&slice.get(4..8).unwrap_or(&[0xFF]));
+            // Só vale com índice de chave existente e tamanho que cabe: terminador,
+            // preenchimento e lixo continuam tratados como resíduo.
+            let item_por_indice = parent == "ilst" && left >= 8 && !is_type(&slice[4..8]) && {
+                let (tam, i) = (be32(&slice[0..4]) as u64, be32(&slice[4..8]) as usize);
+                (1..=self.keys.len()).contains(&i) && (8..=left).contains(&tam)
+            };
             if left < 8 || !(is_type(&slice[4..8]) || item_por_indice) {
                 self.residue(pos, slice, depth);
                 break;
@@ -79,7 +100,7 @@ impl<'a> Parser<'a> {
             let typ: [u8; 4] = slice[4..8].try_into().unwrap();
             let name = if item_por_indice {
                 let i = u32::from_be_bytes(typ) as usize;
-                self.keys.get(i.wrapping_sub(1)).cloned().unwrap_or_else(|| format!("item[{i}]"))
+                nome_de_chave(&self.keys[i - 1], i)
             } else {
                 fourcc_str(&typ)
             };
@@ -183,7 +204,10 @@ impl<'a> Parser<'a> {
                 if !quicktime {
                     self.fields(node, &mut cur, &mut st, &[("", F::VerFlags)]);
                 }
+                // As chaves valem só dentro do meta que as declara.
+                let de_fora = std::mem::take(&mut self.keys);
                 node.children = self.walk(cur.pos, end, "meta", depth);
+                self.keys = de_fora;
             }
             b"stsd" | b"dref" => {
                 if self.fields(node, &mut cur, &mut st, tables::spec(b"stts").unwrap()) {

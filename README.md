@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/vfsa.png" width="128" alt="Ícone do VFSA"></p>
+
 # VFSA — analisador forense de estrutura de arquivos de mídia
 
 O VFSA mostra a estrutura interna de arquivos de vídeo, áudio e imagem, byte a byte, e aplica perfis de verificação que apontam defeitos de integridade e indícios de edição ou reprocessamento. É voltado ao perito criminal: trabalha em lote, registra hashes e auditoria, e gera laudo.
@@ -59,6 +61,8 @@ Abra o VFSA e use **Abrir arquivo…**, ou arraste arquivos para a janela. Os me
 - **Assinaturas:** criar referências de origem a partir de arquivos conhecidos.
 
 A busca da barra superior procura por nome de nó, valor de campo, texto nos bytes ou bytes em hexadecimal.
+
+O menu **Ajuda** (ou `F1`) abre o guia de uso dentro do programa. O mesmo texto está em [`docs/ajuda.md`](docs/ajuda.md).
 
 ### Linha de comando
 
@@ -130,6 +134,8 @@ O script compila, confere o SHA-256 da DLL do MediaInfo e grava o instalador em 
 | `crates/vfsa-report` | Relatório HTML/PDF |
 | `crates/vfsa-cli` | Linha de comando |
 | `crates/vfsa-gui` | Interface gráfica (egui) |
+| `docs` | Guia de uso, também embutido na janela de ajuda |
+| `assets` | Ícone do programa (gerado por `tools/gerar_icone.py`) |
 | `installer` | Script do Inno Setup e geração do instalador |
 | `third_party` | MediaInfoLib e esquema Matroska, com origem e licença |
 

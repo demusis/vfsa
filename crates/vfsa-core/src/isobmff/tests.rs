@@ -352,3 +352,144 @@ fn audio_pcm_vira_um_no_por_bloco() {
     assert_eq!(blocos.iter().map(|n| (n.name.as_str(), n.offset, n.size)).collect::<Vec<_>>(), [("audio", base as u64, 2000), ("audio", base as u64 + 2000, 2000)]);
     assert_eq!(text(&blocos[1], "dts"), "500");
 }
+
+/// Arquivo com uma trilha só: `entrada` é a caixa da descrição da amostra,
+/// `stsz` o corpo da tabela de tamanhos, e cada chunk começa no deslocamento
+/// dado, relativo ao início dos dados do mdat. Devolve o arquivo e esse início.
+fn uma_trilha(handler: &[u8; 4], entrada: &[u8], stsz: &[u8], por_chunk: u32, chunks: &[u32], mdat_len: usize, extra: &[u8]) -> (Vec<u8>, u64) {
+    let u = |v: u32| v.to_be_bytes().to_vec();
+    let ftyp = bx(b"ftyp", b"qt  \0\0\0\0");
+    let mdat = bx(b"mdat", &vec![7u8; mdat_len]);
+    let base = (ftyp.len() + 8) as u32;
+    let mut md = vec![0u8; 24];
+    md[12..16].copy_from_slice(&u(48000));
+    let hdlr = cat(&[&[0; 8], handler, &[0; 12], b"S\0"]);
+    let stco = cat(&[&u(0), &u(chunks.len() as u32), &chunks.iter().flat_map(|c| u(base + c)).collect::<Vec<u8>>()]);
+    let stbl = bx(
+        b"stbl",
+        &cat(&[
+            &bx(b"stsd", &cat(&[&[0, 0, 0, 0, 0, 0, 0, 1], entrada])),
+            &bx(b"stts", &cat(&[&u(0), &u(1), &u(1_000_000), &u(1)])),
+            &bx(b"stsc", &cat(&[&u(0), &u(1), &u(1), &u(por_chunk), &u(1)])),
+            &bx(b"stsz", stsz),
+            &bx(b"stco", &stco),
+            extra,
+        ]),
+    );
+    let mdia = bx(b"mdia", &cat(&[&bx(b"mdhd", &md), &bx(b"hdlr", &hdlr), &bx(b"minf", &stbl)]));
+    let moov = bx(b"moov", &cat(&[&mvhd(), &bx(b"trak", &cat(&[&bx(b"tkhd", &[0; 84]), &mdia]))]));
+    (cat(&[&ftyp, &mdat, &moov]), base as u64)
+}
+
+/// Descrição de som: os 28 bytes comuns e a extensão da versão 1 ou 2.
+fn som(tipo: &[u8; 4], versao: u8, canais: u8, bits: u8, extensao: &[u8]) -> Vec<u8> {
+    let mut ae = vec![0u8; 28];
+    ae[7] = 1;
+    ae[9] = versao;
+    ae[17] = canais;
+    ae[19] = bits;
+    bx(tipo, &cat(&[&ae, extensao]))
+}
+
+fn blocos(f: &ParsedFile) -> Vec<(String, u64, u64)> {
+    f.find("mdat").unwrap().children.iter().map(|n| (n.name.clone(), n.offset, n.size)).collect()
+}
+
+#[test]
+fn audio_comprimido_de_taxa_fixa_usa_a_razao_da_descricao() {
+    let u = |v: u32| v.to_be_bytes().to_vec();
+    let stsz = cat(&[&u(0), &u(1), &u(1280)]);
+    // ima4, versão 1: 64 amostras por pacote, 68 bytes por quadro (2 canais x 34).
+    let v1 = cat(&[&u(64), &u(34), &u(68), &u(2)]);
+    let (file, base) = uma_trilha(b"soun", &som(b"ima4", 1, 2, 16, &v1), &stsz, 640, &[0, 680], 1360, &[]);
+    let f = parse(&file);
+    assert_eq!(f.diagnostics, vec![]);
+    assert_eq!(blocos(&f), [("audio".to_string(), base, 680), ("audio".to_string(), base + 680, 680)]);
+    // ulaw, versão 0: 1 byte por amostra e por canal, embora samplesize diga 16.
+    let (file, base) = uma_trilha(b"soun", &som(b"ulaw", 0, 1, 16, &[]), &stsz, 640, &[0, 640], 1280, &[]);
+    let f = parse(&file);
+    assert_eq!(f.diagnostics, vec![]);
+    assert_eq!(blocos(&f), [("audio".to_string(), base, 640), ("audio".to_string(), base + 640, 640)]);
+}
+
+#[test]
+fn audio_lpcm_versao_2_usa_os_bytes_por_pacote() {
+    let u = |v: u32| v.to_be_bytes().to_vec();
+    // Versão 2: 8 canais x 24 bits = 24 bytes por quadro; os campos comuns valem 3 e 16.
+    let v2 = cat(&[&u(72), &48000f64.to_be_bytes(), &u(8), &u(0x7F00_0000), &u(24), &u(0), &u(24), &u(1)]);
+    let stsz = cat(&[&u(0), &u(1), &u(100)]);
+    let (file, base) = uma_trilha(b"soun", &som(b"lpcm", 2, 3, 16, &v2), &stsz, 50, &[0, 1200], 2400, &[]);
+    let f = parse(&file);
+    assert_eq!(f.diagnostics, vec![]);
+    assert_eq!(blocos(&f), [("audio".to_string(), base, 1200), ("audio".to_string(), base + 1200, 1200)]);
+}
+
+#[test]
+fn video_de_tamanho_fixo_mantem_um_quadro_por_amostra() {
+    let u = |v: u32| v.to_be_bytes().to_vec();
+    let stsz = cat(&[&u(0), &u(100), &u(4)]);
+    let stss = bx(b"stss", &cat(&[&u(0), &u(1), &u(3)]));
+    let mut ve = vec![0u8; 78];
+    ve[7] = 1;
+    let (file, base) = uma_trilha(b"vide", &bx(b"dvc ", &ve), &stsz, 2, &[0, 200], 400, &stss);
+    let f = parse(&file);
+    assert_eq!(f.diagnostics, vec![]);
+    assert_eq!(blocos(&f), (0..4).map(|k| ("quadro".to_string(), base + k * 100, 100)).collect::<Vec<_>>());
+    let chave: Vec<bool> = f.find("mdat").unwrap().children.iter().map(|n| n.field("sync").is_some()).collect();
+    assert_eq!(chave, [false, false, true, false]);
+}
+
+#[test]
+fn tabelas_vazias_ou_enormes_nao_derrubam_o_leitor() {
+    let u = |v: u32| v.to_be_bytes().to_vec();
+    // stsz sem amostras, stsc sem entradas e stco com uma entrada.
+    let (mut file, _) = uma_trilha(b"soun", &som(b"sowt", 0, 2, 16, &[]), &cat(&[&u(0), &u(1), &u(0)]), 1, &[0], 64, &[]);
+    let i = file.windows(4).position(|w| w == b"stsc").unwrap() + 8;
+    file[i..i + 4].copy_from_slice(&u(0));
+    let _ = parse(&file);
+    // Razão e amostras por chunk no máximo: o tamanho do bloco satura sem estourar.
+    let v1 = cat(&[&u(1), &u(1), &u(u32::MAX), &u(1)]);
+    let (file, _) = uma_trilha(b"soun", &som(b"sowt", 1, 2, 16, &v1), &cat(&[&u(0), &u(1), &u(u32::MAX)]), u32::MAX, &[0], 64, &[]);
+    let f = parse(&file);
+    assert!(f.diagnostics.iter().any(|d| d.code == "ISO-AMOSTRA-FORA-DO-MDAT"), "{:?}", f.diagnostics);
+    assert!(f.find("mdat").unwrap().children.is_empty());
+}
+
+#[test]
+fn muitos_trechos_medios_sem_referencia_sao_achado() {
+    let u = |v: u32| v.to_be_bytes().to_vec();
+    // 20 amostras de 10 bytes a cada 6000: 19 lacunas de 5990 bytes, menos de 1% do mdat.
+    let chunks: Vec<u32> = (0..20).map(|k| k * 6000).collect();
+    let mut ve = vec![0u8; 78];
+    ve[7] = 1;
+    let (file, _) = uma_trilha(b"vide", &bx(b"dvc ", &ve), &cat(&[&u(0), &u(10), &u(20)]), 1, &chunks, 12_000_000, &[]);
+    let f = parse(&file);
+    assert!(f.diagnostics.iter().any(|d| d.code == "ISO-MDAT-NAO-REFERENCIADO"), "{:?}", f.diagnostics);
+    // Folgas de 500 bytes entre amostras grandes (alinhamento) não são achado.
+    let chunks: Vec<u32> = (0..20).map(|k| k * 100_500).collect();
+    let (file, _) = uma_trilha(b"vide", &bx(b"dvc ", &ve), &cat(&[&u(0), &u(100_000), &u(20)]), 1, &chunks, 19 * 100_500 + 100_000, &[]);
+    assert_eq!(parse(&file).diagnostics.iter().filter(|d| d.code == "ISO-MDAT-NAO-REFERENCIADO").count(), 0);
+}
+
+#[test]
+fn chaves_valem_so_no_proprio_meta_e_residuo_nao_vira_item() {
+    let chave = |k: &[u8]| cat(&[&((k.len() + 8) as u32).to_be_bytes(), b"mdta", k]);
+    let keys = bx(b"keys", &cat(&[&[0; 4], &2u32.to_be_bytes(), &chave(b"com.android.model"), &chave(b"a/b[3]@c")]));
+    let item = |i: u32, v: &[u8]| bx(&i.to_be_bytes(), &bx(b"data", &cat(&[&[0, 0, 0, 1, 0, 0, 0, 0], v])));
+    let hdlr = bx(b"hdlr", &cat(&[&[0; 8], b"mdta", &[0; 13]]));
+    // ilst com dois itens e o terminador QuickTime no fim.
+    let ilst = bx(b"ilst", &cat(&[&item(1, b"Pixel"), &item(2, b"x"), &[0, 0, 0, 8, 0, 0, 0, 0]]));
+    // Depois, um ilst no estilo iTunes com 16 bytes que não formam item.
+    let lixo = [0, 0, 0, 16, 0, 0, 0, 1, 9, 9, 9, 9, 9, 9, 9, 9];
+    let itunes = bx(b"meta", &cat(&[&[0; 4], &bx(b"hdlr", &cat(&[&[0; 8], b"mdir", &[0; 13]])), &bx(b"ilst", &lixo)]));
+    let moov = bx(b"moov", &cat(&[&bx(b"meta", &cat(&[&hdlr, &keys, &ilst])), &bx(b"udta", &itunes)]));
+    let f = parse(&cat(&[&bx(b"ftyp", b"qt  \0\0\0\0"), &moov]));
+    assert_eq!(text(f.find("moov/meta/ilst/com.android.model/data").unwrap(), "value"), "Pixel");
+    // O nome do nó não pode conter os separadores de caminho; a chave original fica em keys.
+    assert_eq!(text(f.find("moov/meta/ilst/a_b_3__c/data").unwrap(), "value"), "x");
+    assert_eq!(text(f.find("moov/meta/keys").unwrap(), "key[2]"), "a/b[3]@c");
+    assert_eq!(f.find("moov/meta/ilst").unwrap().children.len(), 2);
+    assert!(f.find("moov/udta/meta/ilst").unwrap().children.is_empty());
+    let codigos: Vec<_> = f.diagnostics.iter().map(|d| (d.code.as_str(), d.severity)).collect();
+    assert_eq!(codigos, [("ISO-DADOS-NAO-RECONHECIDOS", Severity::Warning)]);
+}

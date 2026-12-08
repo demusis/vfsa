@@ -23,6 +23,24 @@ fn be(b: &[u8]) -> u64 {
     b.iter().fold(0u64, |a, x| (a << 8) | *x as u64)
 }
 
+/// Texto de um valor ASCII do Exif. O NUL separa partes (o Copyright tem
+/// duas) e termina o valor; o que vier depois de um NUL continua visível,
+/// separado por `␀`, porque pode ser texto deixado ali de propósito. Quebras
+/// de linha e tabulações viram espaço; outros caracteres de controle, `�`.
+fn texto_ascii(v: &[u8]) -> String {
+    let limpo: String = String::from_utf8_lossy(v)
+        .chars()
+        .take(4096)
+        .map(|c| match c {
+            '\0' => '\0',
+            '\n' | '\r' | '\t' => ' ',
+            c if c.is_control() => '\u{FFFD}',
+            c => c,
+        })
+        .collect();
+    limpo.split('\0').map(str::trim).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ␀ ")
+}
+
 fn bytes(b: &[u8]) -> Value {
     Value::Bytes(b[..b.len().min(BYTES_PREVIEW)].to_vec())
 }
@@ -356,7 +374,7 @@ fn exif(node: &mut Node, t: &[u8], base: u64, diags: &mut Vec<Diagnostic>) {
             }
             let itens = |k: usize| -> Vec<&[u8]> { v.chunks_exact(unidade as usize).take(k).collect() };
             let valor = match tipo {
-                2 => Value::Text(String::from_utf8_lossy(v).chars().take_while(|c| *c != '\0').filter(|c| !c.is_control()).take(4096).collect::<String>().trim_end().to_string()),
+                2 => Value::Text(texto_ascii(v)),
                 3 | 4 if count == 1 => Value::UInt(num(v)),
                 3 | 4 if count <= 8 => Value::Text(itens(8).iter().map(|x| num(x).to_string()).collect::<Vec<_>>().join(" ")),
                 9 if count == 1 => Value::Int(num(v) as u32 as i32 as i64),
@@ -460,6 +478,15 @@ mod tests {
         assert_eq!(txt(&f, "SOS", "scan_data_size"), "7");
         let eoi = f.find("EOI").unwrap();
         assert_eq!(eoi.offset + eoi.size, data.len() as u64);
+    }
+
+    #[test]
+    fn texto_exif_depois_do_nul_continua_visivel() {
+        assert_eq!(texto_ascii(b"Canon\0"), "Canon");
+        assert_eq!(texto_ascii(b"Canon\0\0\0  "), "Canon");
+        assert_eq!(texto_ascii(b"Fulano\0Editora\0"), "Fulano \u{2400} Editora");
+        assert_eq!(texto_ascii(b"Camera\0Photoshop"), "Camera \u{2400} Photoshop");
+        assert_eq!(texto_ascii(b"linha1\nlinha2\x01\0"), "linha1 linha2\u{FFFD}");
     }
 
     #[test]

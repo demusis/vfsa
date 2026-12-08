@@ -846,6 +846,7 @@ pub struct VfsaApp {
     titulo: String,
     /// Saída já confirmada pelo usuário: a próxima solicitação de fechar passa.
     saida_confirmada: bool,
+    ajuda: crate::ajuda::Ajuda,
 }
 
 impl VfsaApp {
@@ -868,10 +869,16 @@ impl VfsaApp {
             st.adicionar_perfil(p, None);
         }
         st.recarregar_biblioteca();
+        // `--ajuda` abre o programa já no guia de uso, e `--ajuda=<tópico>` em um
+        // tópico dele; os demais argumentos são arquivos.
+        let mut ajuda = crate::ajuda::Ajuda::nova();
         for a in args {
-            st.abrir(&cc.egui_ctx, a);
+            match a.to_str().and_then(|s| s.strip_prefix("--ajuda")) {
+                Some(topico) => ajuda.abrir(topico.trim_start_matches('=')),
+                None => st.abrir(&cc.egui_ctx, a),
+            }
         }
-        VfsaApp { dock: layout_padrao(), st, tema_aplicado: None, titulo: String::new(), saida_confirmada: false }
+        VfsaApp { dock: layout_padrao(), st, tema_aplicado: None, titulo: String::new(), saida_confirmada: false, ajuda }
     }
 
     fn escolher_arquivos(&mut self, ctx: &egui::Context) {
@@ -1141,6 +1148,9 @@ impl VfsaApp {
         if panels::tomar_pedido_abrir(ctx) {
             self.escolher_arquivos(ctx);
         }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F1)) {
+            self.ajuda.abrir("Primeiros passos");
+        }
         let abrir = ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::O));
         if abrir {
             self.escolher_arquivos(ctx);
@@ -1321,6 +1331,24 @@ impl VfsaApp {
                             _ => {}
                         }
                     }
+                }
+            });
+            ui.menu_button("Ajuda", |ui| {
+                for (rotulo, topico) in [
+                    ("Guia de uso   F1", "Primeiros passos"),
+                    ("Como ler os resultados dos perfis", "Perfis de verificação"),
+                    ("Atalhos de teclado", "Atalhos de teclado"),
+                    ("Limites e cuidados", "Limites e cuidados"),
+                ] {
+                    if ui.button(rotulo).clicked() {
+                        ui.close();
+                        self.ajuda.abrir(topico);
+                    }
+                }
+                ui.separator();
+                if ui.button("Sobre o VFSA").clicked() {
+                    ui.close();
+                    self.ajuda.abrir("Sobre o VFSA");
                 }
             });
         });
@@ -1625,6 +1653,7 @@ impl eframe::App for VfsaApp {
         self.janelas_de_erro(&ctx);
         self.janelas_dialogo(&ctx);
         self.janela_salvar_busca(&ctx);
+        self.ajuda.janela(&ctx);
         crate::caso_ui::janelas(&ctx, &mut self.st);
         self.focar_aba_pedida();
 

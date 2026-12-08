@@ -21,6 +21,8 @@ const MAX_LIDAS: usize = 3_000_000;
 const MAX_LACUNAS: usize = 10;
 /// Trechos não referenciados menores que isto são alinhamento, não achado.
 const LACUNA_MINIMA: u64 = 16;
+/// Trechos não referenciados a partir deste tamanho não são folga de alinhamento.
+const FOLGA_MAXIMA: u64 = 4096;
 
 struct Amostra {
     off: u64,
@@ -94,6 +96,44 @@ fn trilha(data: &[u8], trak: &Node) -> Trilha {
     Trilha { track, escala, nome, video }
 }
 
+/// Razão (bytes, amostras) de uma trilha de áudio cujo `stsz` declara tamanho 1.
+///
+/// Na descrição de som do QuickTime, a versão 1 traz amostras por pacote e
+/// bytes por quadro (o que cobre também áudio comprimido de taxa fixa, como
+/// ima4), e a versão 2 traz bytes e quadros por pacote. Na versão 0, só os
+/// formatos sem compressão têm tamanho dedutível. Quando a descrição não
+/// permite deduzir, vale o que o `stsz` diz: 1 byte por amostra.
+fn razao_audio(e: &Node) -> (u64, u64) {
+    let ext: &[u8] = match e.field("qt_extension").map(|f| &f.value) {
+        Some(Value::Bytes(b)) => b,
+        _ => &[],
+    };
+    let par = |a: std::ops::Range<usize>, b: std::ops::Range<usize>| match (ext.get(a).map(be), ext.get(b).map(be)) {
+        (Some(x), Some(y)) if x > 0 && y > 0 => Some((x, y)),
+        _ => None,
+    };
+    let da_extensao = match uint(e, "version") {
+        // samplesPerPacket em 0..4, bytesPerFrame em 8..12.
+        Some(1) => par(8..12, 0..4),
+        // constBytesPerAudioPacket em 28..32, constLPCMFramesPerAudioPacket em 32..36.
+        Some(2) => return par(28..32, 32..36).unwrap_or((1, 1)),
+        _ => None,
+    };
+    if let Some(r) = da_extensao {
+        return r;
+    }
+    let canais = uint(e, "channelcount").unwrap_or(1).max(1);
+    let por_canal = match e.name.as_str() {
+        "raw " | "twos" | "sowt" | "NONE" | "lpcm" => uint(e, "samplesize").unwrap_or(8).div_ceil(8).max(1),
+        "in24" => 3,
+        "in32" | "fl32" => 4,
+        "fl64" => 8,
+        "ulaw" | "alaw" => 1,
+        _ => return (1, 1),
+    };
+    (canais * por_canal, 1)
+}
+
 /// Lê as amostras de uma trilha. `Err` descreve a incoerência encontrada.
 fn da_trilha(data: &[u8], trak: &Node, out: &mut Vec<Amostra>) -> Result<(), String> {
     let Some(stbl) = filho(trak, &["mdia", "minf", "stbl"]) else { return Ok(()) };
@@ -101,19 +141,13 @@ fn da_trilha(data: &[u8], trak: &Node, out: &mut Vec<Amostra>) -> Result<(), Str
 
     let tabela = |nome: &str| stbl.children.iter().find(|c| c.name == nome).map(|n| corpo(data, n));
     let Some(stsz) = tabela("stsz") else { return Ok(()) };
-    let (mut tam_fixo, n_amostras) = (stsz.get(..4).map_or(0, be), stsz.get(4..8).map_or(0, be) as usize);
-    // Áudio sem compressão do QuickTime declara tamanho 1 por amostra; o
-    // tamanho real em bytes vem da descrição da amostra.
-    if tam_fixo == 1 && nome == "audio" {
-        if let Some(e) = filho(stbl, &["stsd"]).and_then(|s| s.children.first()) {
-            let da_extensao = match e.field("qt_extension").map(|f| &f.value) {
-                Some(Value::Bytes(b)) if b.len() >= 12 => be(&b[8..12]),
-                _ => 0,
-            };
-            let do_formato = uint(e, "channelcount").unwrap_or(1) * uint(e, "samplesize").unwrap_or(8) / 8;
-            tam_fixo = if da_extensao > 0 { da_extensao } else { do_formato.max(1) };
-        }
-    }
+    let (tam_fixo, n_amostras) = (stsz.get(..4).map_or(0, be), stsz.get(4..8).map_or(0, be) as usize);
+    // Áudio do QuickTime declara tamanho 1 por amostra; o tamanho real em
+    // bytes vem da descrição da amostra, como a razão bytes/amostras.
+    let razao = match filho(stbl, &["stsd"]).and_then(|s| s.children.first()) {
+        Some(e) if tam_fixo == 1 && nome == "audio" => razao_audio(e),
+        _ => (tam_fixo, 1),
+    };
     let tamanhos: Vec<u64> = if tam_fixo == 0 { stsz.get(8..).unwrap_or(&[]).chunks_exact(4).take(n_amostras).map(be).collect() } else { Vec::new() };
     if tam_fixo == 0 && tamanhos.len() < n_amostras {
         return Err(format!("trilha {track}: stsz declara {n_amostras} amostras, mas só contém {}", tamanhos.len()));
@@ -125,8 +159,8 @@ fn da_trilha(data: &[u8], trak: &Node, out: &mut Vec<Amostra>) -> Result<(), Str
     };
     // stsc: (primeiro chunk, amostras por chunk), em corridas.
     let stsc: Vec<(u64, u64)> = tabela("stsc").map_or(Vec::new(), |b| entradas(b, 12).map(|e| (be(&e[..4]), be(&e[4..8]))).collect());
-    if stsc.is_empty() && n_amostras > 0 {
-        return Err(format!("trilha {track}: sem tabela stsc"));
+    if stsc.is_empty() {
+        return if n_amostras > 0 { Err(format!("trilha {track}: sem tabela stsc")) } else { Ok(()) };
     }
     let stts: Vec<(u64, u64)> = tabela("stts").map_or(Vec::new(), |b| entradas(b, 8).map(|e| (be(&e[..4]), be(&e[4..]))).collect());
     let stss: Option<Vec<u64>> = tabela("stss").map(|b| entradas(b, 4).map(be).collect());
@@ -139,11 +173,12 @@ fn da_trilha(data: &[u8], trak: &Node, out: &mut Vec<Amostra>) -> Result<(), Str
             corrida += 1;
         }
         let mut off = *off_chunk;
-        if tam_fixo != 0 {
-            // Amostras de tamanho fixo (áudio PCM): um nó por bloco, não por amostra.
+        if tam_fixo != 0 && nome == "audio" {
+            // Áudio de tamanho fixo por amostra: um nó por bloco, não por amostra.
             let n = (stsc[corrida].1 as usize).min(n_amostras - i);
             if n > 0 && out.len() < MAX_LIDAS {
-                out.push(Amostra { off, size: tam_fixo.saturating_mul(n as u64), track, dts, escala, sync: None, nome, video: None });
+                let size = (n as u128 * razao.0 as u128 / razao.1 as u128).min(u64::MAX as u128) as u64;
+                out.push(Amostra { off, size, track, dts, escala, sync: None, nome, video: None });
             }
             let mut faltam = n as u64;
             while faltam > 0 {
@@ -325,7 +360,7 @@ pub(super) fn inserir(data: &[u8], root: &mut [Node], diags: &mut Vec<Diagnostic
         };
         for (k, x) in amostras[a..b].iter().enumerate() {
             // Amostra que passa do fim do mdat ou se sobrepõe à anterior não vira nó.
-            if x.size == 0 || x.off + x.size > fim || x.off < cursor {
+            if x.size == 0 || x.off < cursor || x.off.checked_add(x.size).is_none_or(|f| f > fim) {
                 continue;
             }
             usadas[a + k] = true;
@@ -349,11 +384,13 @@ pub(super) fn inserir(data: &[u8], root: &mut [Node], diags: &mut Vec<Diagnostic
             lacuna(cursor, fim, &mut sobra, &mut lacunas);
             let carga = fim - ini;
             // Só é achado quando a sobra é relevante: um trecho de mais de 64 KiB,
-            // ou mais de 1% do mdat. Câmeras deixam pequenas folgas de alinhamento
-            // entre blocos, que somadas não passam disso.
+            // mais de 1% do mdat, ou mais de 64 KiB somados em trechos que não são
+            // folga de alinhamento. Câmeras deixam pequenas folgas entre blocos,
+            // que somadas podem ser grandes sem que haja dado órfão.
             lacunas.sort_by_key(|l| std::cmp::Reverse(l.1));
             let (maior_off, maior) = lacunas.first().copied().unwrap_or((0, 0));
-            if maior > 64 * 1024 || (carga > 0 && sobra * 100 > carga) {
+            let nao_folga: u64 = lacunas.iter().map(|l| l.1).filter(|n| *n >= FOLGA_MAXIMA).sum();
+            if maior > 64 * 1024 || nao_folga > 64 * 1024 || (carga > 0 && sobra * 100 > carga) {
                 diags.push(Diagnostic {
                     severity: Severity::Warning,
                     code: "ISO-MDAT-NAO-REFERENCIADO".into(),

@@ -46,6 +46,13 @@ pub struct Similaridade {
     pub campos: Option<f64>,
 }
 
+/// O nó pai (item do `ilst` nomeado pela chave) é de fabricante, modelo ou programa.
+fn chave_de_identidade(caminho: &str) -> bool {
+    let Some(pai) = caminho.rsplit('/').nth(1) else { return false };
+    let chave = pai.split('[').next().unwrap_or(pai).to_lowercase();
+    [".make", ".model", ".manufacturer", ".software"].iter().any(|s| chave.ends_with(s))
+}
+
 /// Campos que identificam quem gravou o arquivo e não dependem do conteúdo.
 fn campo_de_identidade(formato: &str, no: &str, caminho: &str, campo: &str) -> bool {
     match formato {
@@ -62,7 +69,8 @@ fn campo_de_identidade(formato: &str, no: &str, caminho: &str, campo: &str) -> b
             _ if matches!(campo, "compressorname" | "vendor") => true,
             // Fabricante e modelo: átomos próprios (Canon) e metadados QuickTime (Apple).
             "manu" | "modl" => campo == "content",
-            "data" if caminho.contains("quicktime.make") || caminho.contains("quicktime.model") => campo == "value",
+            // Chaves como com.apple.quicktime.make, com.android.manufacturer, …software.
+            "data" if chave_de_identidade(caminho) => campo == "value",
             "keys" => campo.starts_with("key["),
             _ => campo == "value" && ["©too", "©swr", "©enc", "©mak", "©mod"].iter().any(|t| caminho.contains(t)),
         },
@@ -295,4 +303,19 @@ pub fn carregar_biblioteca(dir: &std::path::Path) -> (Vec<Referencia>, Vec<Strin
 /// Pasta padrão da biblioteca de referências do usuário.
 pub fn biblioteca_padrao() -> Option<std::path::PathBuf> {
     std::env::var_os("APPDATA").map(|a| std::path::Path::new(&a).join("VFSA").join("assinaturas"))
+}
+
+#[cfg(test)]
+mod testes_de_chave {
+    use super::*;
+
+    #[test]
+    fn chaves_de_fabricante_modelo_e_programa() {
+        for c in ["com.apple.quicktime.make", "com.apple.quicktime.model[2]", "com.android.manufacturer", "com.android.model", "com.apple.quicktime.software"] {
+            assert!(campo_de_identidade("ISO-BMFF", "data", &format!("moov/meta/ilst/{c}/data"), "value"), "{c}");
+        }
+        for c in ["com.apple.quicktime.creationdate", "com.apple.quicktime.location.ISO6709"] {
+            assert!(!campo_de_identidade("ISO-BMFF", "data", &format!("moov/meta/ilst/{c}/data"), "value"), "{c}");
+        }
+    }
 }
